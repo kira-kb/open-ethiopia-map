@@ -79,3 +79,5 @@ Thumbs.db
 *.sublime-workspace
 node_modules
 .github
+.vercel
+.env*

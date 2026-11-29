@@ -73,7 +73,7 @@ import { PrismaRouteSessionRepository } from "./infrastructure/database/prisma-r
 import { SessionCache } from "./infrastructure/cache/session.cache";
 import { CreateRouteSessionUseCase, GetRouteSessionUseCase, ReplanRouteSessionUseCase, GetRouteHistoryUseCase, CloseRouteSessionUseCase, CheckDeviationUseCase } from "./application/use-cases";
 
-async function main(): Promise<void> {
+export async function createApp(): Promise<express.Express> {
   validateProductionConfig();
   const logger = new StructuredLogger("map-service", config.server.nodeEnv === "development" ? "debug" : "info");
   const metrics = new InMemoryMetricsRegistry();
@@ -180,7 +180,9 @@ async function main(): Promise<void> {
     logger,
     metrics,
   );
-  redisEventBridge.start();
+  if (!process.env.VERCEL) {
+    redisEventBridge.start();
+  }
 
   // ── Presentation ──────────────────────────────────────────────
   const routeController = new RouteController(planRoute);
@@ -285,9 +287,10 @@ async function main(): Promise<void> {
   const metricsController = new MetricsController(metrics);
   app.get("/metrics", metricsController.expose.bind(metricsController));
 
-  // Serve static web app assets if available (from Next.js export in web/out)
+  // Serve static web app assets if available (from Next.js export in web/out),
+  // except on Vercel where `web` is deployed as its own service.
   const webOutDir = path.resolve(process.cwd(), "web", "out");
-  if (fs.existsSync(webOutDir)) {
+  if (!process.env.VERCEL && fs.existsSync(webOutDir)) {
     logger.info(`Mounting static web frontend from ${webOutDir}`);
     app.use(express.static(webOutDir));
   }
@@ -318,6 +321,30 @@ async function main(): Promise<void> {
   );
   app.use(router);
   app.use(createErrorHandler(logger));
+  app.locals.stopWorkers = () => redisEventBridge.stop();
+
+  return app;
+}
+
+const serverlessApp = express();
+let appPromise: Promise<express.Express> | null = null;
+serverlessApp.use(async (req, res, next) => {
+  try {
+    if (!appPromise) {
+      appPromise = createApp();
+    }
+    const inner = await appPromise;
+    inner(req, res, next);
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default serverlessApp;
+
+async function main(): Promise<void> {
+  const logger = new StructuredLogger("map-service", config.server.nodeEnv === "development" ? "debug" : "info");
+  const app = await createApp();
 
   const server = app.listen(config.server.port, () => {
     logger.info(`Map service listening on port ${config.server.port}`);
@@ -328,7 +355,9 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.warn("Shutdown requested", { signal });
-    redisEventBridge.stop();
+    if (typeof app.locals.stopWorkers === "function") {
+      (app.locals.stopWorkers as () => void)();
+    }
     server.close(() => {
       void closeDatabase()
         .catch((err) => logger.error("Database shutdown failed", { error: (err as Error).message }))
@@ -343,7 +372,9 @@ async function main(): Promise<void> {
   process.once("SIGINT", () => shutdown("SIGINT"));
 }
 
-main().catch((err) => {
-  console.error("Failed to start map service:", err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  main().catch((err) => {
+    console.error("Failed to start map service:", err);
+    process.exit(1);
+  });
+}
