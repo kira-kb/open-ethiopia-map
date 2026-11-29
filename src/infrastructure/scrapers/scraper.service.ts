@@ -5,6 +5,65 @@ import { Place, PlaceSource } from "../../domain/entities";
 import { EthiopiaPoiScraper } from "./ethiopia-poi.scraper";
 import { ShoppingMallScraper } from "./shopping-mall.scraper";
 
+const ETHIOPIA_BOUNDS = {
+  minLat: 3.3,
+  maxLat: 15.0,
+  minLng: 32.9,
+  maxLng: 48.0,
+};
+
+const ALLOWED_POI_SOURCES = new Set<PlaceSource>([
+  PlaceSource.SCRAPER,
+  PlaceSource.OPEN_STREET_MAP,
+  PlaceSource.IMPORTED_DATASET,
+]);
+
+function validateScrapedPlace(place: Place, scraperName: string): void {
+  const name = place.displayName || place.name;
+  if (!name || name.trim().length === 0) {
+    throw new Error(`Scraper ${scraperName} yielded a POI without a name`);
+  }
+  if (!Number.isFinite(place.latitude) || !Number.isFinite(place.longitude)) {
+    throw new Error(`Scraper ${scraperName} yielded a POI without finite coordinates`);
+  }
+  if (place.country.trim().toLowerCase() !== "ethiopia") {
+    throw new Error(`Scraper ${scraperName} yielded a non-Ethiopian POI`);
+  }
+  if (
+    place.latitude < ETHIOPIA_BOUNDS.minLat ||
+    place.latitude > ETHIOPIA_BOUNDS.maxLat ||
+    place.longitude < ETHIOPIA_BOUNDS.minLng ||
+    place.longitude > ETHIOPIA_BOUNDS.maxLng
+  ) {
+    throw new Error(`Scraper ${scraperName} yielded a POI outside Ethiopia`);
+  }
+  if (!ALLOWED_POI_SOURCES.has(place.source)) {
+    throw new Error(`Scraper ${scraperName} yielded a POI from a disallowed source`);
+  }
+}
+
+function stampSourceMetadata(
+  place: Place,
+  scraperName: string,
+  runId: string,
+): Place {
+  const metadata: Record<string, unknown> = {
+    ...(place.metadata || {}),
+    source: "scraper",
+    scraper: scraperName,
+    importRunId: runId,
+    country: "Ethiopia",
+    ingestedAt: new Date().toISOString(),
+  };
+
+  return new Place({
+    ...place.toPlain(),
+    country: "Ethiopia",
+    sourceProvider: place.sourceProvider || scraperName,
+    metadata,
+  });
+}
+
 export interface ScraperRunResult {
   id: string;
   scraperName: string;
@@ -106,40 +165,44 @@ export class ScraperService {
         placesFound++;
 
         try {
+          validateScrapedPlace(place, scraperName);
+          const imported = stampSourceMetadata(place, scraperName, runId);
+
           // Check for nearby duplicate within 25 meters
           const existing = await this.placeRepo.findByCoordinates(
-            place.latitude,
-            place.longitude,
+            imported.latitude,
+            imported.longitude,
             25,
           );
 
           if (existing) {
             // Merge aliases and augment missing fields
             const combinedAliases = [
-              ...new Set([...existing.aliases, ...place.aliases]),
+              ...new Set([...existing.aliases, ...imported.aliases]),
             ];
 
             const updated = new Place({
               ...existing.toPlain(),
               aliases: combinedAliases,
-              formattedAddress: existing.formattedAddress || place.formattedAddress,
-              subcity: existing.subcity || place.subcity,
-              city: existing.city || place.city,
-              category: existing.category || place.category,
-              locationType: existing.locationType || place.locationType,
-              verified: existing.verified || place.verified,
-              confidence: Math.max(existing.confidence, place.confidence),
+              formattedAddress: existing.formattedAddress || imported.formattedAddress,
+              subcity: existing.subcity || imported.subcity,
+              city: existing.city || imported.city,
+              category: existing.category || imported.category,
+              locationType: existing.locationType || imported.locationType,
+              verified: existing.verified || imported.verified,
+              confidence: Math.max(existing.confidence, imported.confidence),
+              sourceProvider: existing.sourceProvider || imported.sourceProvider,
               metadata: {
                 ...((existing.metadata as Record<string, unknown>) || {}),
+                ...(imported.metadata as Record<string, unknown>),
                 lastScrapedAt: new Date().toISOString(),
-                scraper: scraperName,
               },
             });
 
             await this.placeRepo.save(updated);
             placesUpdated++;
           } else {
-            await this.placeRepo.save(place);
+            await this.placeRepo.save(imported);
             placesSaved++;
           }
         } catch (err) {

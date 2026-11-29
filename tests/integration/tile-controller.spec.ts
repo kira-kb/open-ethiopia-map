@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { PassThrough } from "stream";
 import { TileController } from "../../src/presentation/controllers/tile.controller";
 
 function createMockResponse() {
@@ -22,6 +23,30 @@ function createMockResponse() {
       this.body = data;
       return this;
     },
+    end(data: any) {
+      this.body = typeof data === "string" ? JSON.parse(data) : data;
+      return this;
+    },
+  };
+  return res;
+}
+
+function createGlyphResponse() {
+  const res: any = new PassThrough();
+  res.statusCode = 200;
+  res.headers = {} as Record<string, string>;
+  res.status = (code: number) => {
+    res.statusCode = code;
+    return res;
+  };
+  res.setHeader = (key: string, value: string) => {
+    res.headers[key.toLowerCase()] = value;
+    return res;
+  };
+  res.send = (data: any) => {
+    res.body = data;
+    res.end();
+    return res;
   };
   return res;
 }
@@ -130,6 +155,26 @@ describe("TileController (Self-Hosted Vector & Cached Raster Tiles)", () => {
     expect(res.body).toContain("Invalid glyph range");
   });
 
+  it("should serve the Ethiopic glyph range required by map labels", async () => {
+    // A 404 here makes MapLibre abort symbol placement and leaves the entire
+    // map blank at zooms where those labels are active.
+    const req: any = {
+      params: { fontstack: "Noto Sans Regular", range: "4864-5119.pbf" },
+    };
+    const res = createGlyphResponse();
+    const chunks: Buffer[] = [];
+    const finished = new Promise<void>((resolve) => res.on("finish", resolve));
+    res.on("data", (chunk: Buffer) => chunks.push(chunk));
+
+    await tileController.serveGlyphs(req, res, () => {});
+    await finished;
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toBe("application/x-protobuf");
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(Buffer.concat(chunks).length).toBeGreaterThan(0);
+  });
+
   function roadLayer(style: any, id: string): any {
     return style.layers.find((layer: any) => layer.id === id);
   }
@@ -163,7 +208,22 @@ describe("TileController (Self-Hosted Vector & Cached Raster Tiles)", () => {
       expect(roadLayer(res.body, id).paint["line-opacity"] ?? 1).toBe(1);
     }
     expect(res.body.metadata["openethiopiamap:main-roads"]).toBe("uniform");
-    expect(res.headers["cache-control"]).toBe("no-cache");
+    expect(res.headers["cache-control"]).toContain("no-store");
+    // Neutral mapcn-like palette: no bright water or green parks.
+    expect(roadLayer(res.body, "water").paint["fill-color"]).toBe("#2c353c");
+    expect(roadLayer(res.body, "landuse-park").paint["fill-color"]).toBe("#0e0e0e");
+    expect(roadLayer(res.body, "waterway").paint["line-color"]).toBe("#3f5a6d");
+  });
+
+  it("should keep explicit showMainRoads=false fully neutral", async () => {
+    const controller = new TileController(undefined, { isAvailable: () => true } as any);
+    const res = createMockResponse();
+
+    await controller.serveStyle(styleRequest({ showMainRoads: "false" }), res, () => {});
+
+    expect(res.body.metadata["openethiopiamap:main-roads"]).toBe("uniform");
+    expect(roadLayer(res.body, "road-motorway").paint["line-color"]).toBe("#414758");
+    expect(roadLayer(res.body, "road-primary").paint["line-color"]).toBe("#414758");
   });
 
   it("should show colored main roads only when showMainRoads=true", async () => {

@@ -1,7 +1,13 @@
 import fs from "fs";
 import path from "path";
 import { Request, Response, NextFunction } from "express";
-import { Logger } from "../../domain/interfaces";
+import { IMetricsRegistry, Logger } from "../../domain/interfaces";
+import { config } from "../../infrastructure/config";
+import {
+  CachedTile,
+  detectTileContentType,
+} from "../../infrastructure/cache/disk-tile-cache";
+import { incrementMetric } from "../../infrastructure/metrics/safe-metrics";
 import { PmTilesReader } from "../../infrastructure/tiles/pmtiles.reader";
 import { generateVectorStyle } from "./vector-styles";
 
@@ -21,14 +27,25 @@ function parseBooleanParam(value: unknown): boolean {
   return String(raw ?? "").toLowerCase() === "true";
 }
 
+export interface RasterTileCache {
+  get(key: string): Promise<CachedTile | null>;
+  set(key: string, body: Buffer): Promise<void>;
+}
+
 export class TileController {
   private readonly pmTilesReader: PmTilesReader;
 
   constructor(
     private readonly logger?: Logger,
     pmTilesReader?: PmTilesReader,
+    private readonly metrics?: IMetricsRegistry,
+    private readonly tileCache?: RasterTileCache,
   ) {
     this.pmTilesReader = pmTilesReader || new PmTilesReader(undefined, logger);
+  }
+
+  private recordCacheResult(result: "hit" | "miss" | "unavailable", style: string): void {
+    incrementMetric(this.metrics, "map_raster_tile_cache", { result, style });
   }
 
   /**
@@ -75,14 +92,14 @@ export class TileController {
   }
 
   /**
-   * Serve Raster Tiles with Write-Through Local Disk Cache
+   * Serve Raster Tiles with a bounded write-through disk cache.
    * GET /api/v1/map/tiles/:style/:z/:x/:y.png
    */
   async serve(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const z = String(req.params.z || "");
       const x = String(req.params.x || "");
-      const y = String(req.params.y || "").replace(".png", "").replace(".jpg", "");
+      const y = String(req.params.y || "").replace(/\.(png|jpg|jpeg)$/i, "");
       const style = String(req.params.style || req.query.style || "dark").toLowerCase();
 
       if (!/^\d+$/.test(z) || !/^\d+$/.test(x) || !/^\d+$/.test(y)) {
@@ -95,8 +112,19 @@ export class TileController {
         res.status(400).send("Zoom level out of range");
         return;
       }
+      const maxCoordinate = 2 ** zNum - 1;
+      const xNum = parseInt(x, 10);
+      const yNum = parseInt(y, 10);
+      if (xNum > maxCoordinate || yNum > maxCoordinate) {
+        res.status(400).send("Tile coordinates out of range");
+        return;
+      }
+      if (!Object.prototype.hasOwnProperty.call(TILE_SERVERS, style)) {
+        res.status(400).send("Unknown tile style");
+        return;
+      }
 
-      // Priority 1: Check Local Disk Cache (data/tiles/{style}/{z}/{x}/{y}.png)
+      // Priority 1: operator-managed local tiles are never evicted by the cache.
       const localCustomTile = path.join(process.cwd(), "data", "tiles", style, z, x, `${y}.png`);
       if (fs.existsSync(localCustomTile)) {
         res.setHeader("Content-Type", "image/png");
@@ -107,44 +135,90 @@ export class TileController {
         return;
       }
 
-      // Priority 2: Fetch and Write-Through to Disk Cache
-      const tileUrlBuilder = TILE_SERVERS[style] || TILE_SERVERS.dark;
-      const targetUrl = tileUrlBuilder(z, x, y);
+      // Priority 2: bounded cache. Cache failures degrade to upstream fetch.
+      const cacheKey = `${style}:${zNum}:${xNum}:${yNum}`;
+      if (this.tileCache) {
+        try {
+          const cached = await this.tileCache.get(cacheKey);
+          if (cached) {
+            this.recordCacheResult("hit", style);
+            res.setHeader("Content-Type", cached.contentType);
+            res.setHeader("Cache-Control", "public, max-age=2592000, immutable");
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            res.setHeader("X-Tile-Source", "write-through-cache");
+            res.setHeader("X-Tile-Cache-Status", "hit");
+            res.send(cached.body);
+            return;
+          }
+        } catch (err) {
+          this.logger?.warn("Raster tile cache read failed", { error: (err as Error).message });
+        }
+      }
 
+      // Priority 3: validated upstream fetch with explicit timeout and failure states.
+      const targetUrl = TILE_SERVERS[style](z, x, y);
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 6000);
+      const timeout = setTimeout(() => controller.abort(), config.tiles.upstreamTimeoutMs);
 
       try {
-        const response = await fetch(targetUrl, {
-          signal: controller.signal,
-          headers: {
-            "User-Agent": "OpenEthiopiaMap/1.0 (https://open-ethiopia-map-isf6.vercel.app)",
-            Accept: "image/png,image/jpeg,image/*",
-          },
-        });
+        let response: globalThis.Response;
+        try {
+          response = await fetch(targetUrl, {
+            signal: controller.signal,
+            headers: {
+              "User-Agent": "OpenEthiopiaMap/1.0 (https://open-ethiopia-map-isf6.vercel.app)",
+              Accept: "image/png,image/jpeg",
+            },
+          });
+        } catch (err) {
+          const aborted = controller.signal.aborted;
+          this.logger?.warn("Raster tile upstream request failed", {
+            style,
+            error: (err as Error).message,
+            aborted,
+          });
+          this.recordCacheResult("unavailable", style);
+          res.status(aborted ? 504 : 502).send(aborted ? "Tile upstream timeout" : "Tile upstream unavailable");
+          return;
+        }
 
         if (!response.ok) {
+          this.recordCacheResult("unavailable", style);
           res.status(response.status).send("Tile not available");
           return;
         }
 
-        const buffer = await response.arrayBuffer();
-        const contentType = response.headers.get("content-type") || "image/png";
-
-        // Write-through to local disk cache asynchronously
-        try {
-          const tileDir = path.dirname(localCustomTile);
-          fs.mkdirSync(tileDir, { recursive: true });
-          fs.writeFileSync(localCustomTile, Buffer.from(buffer));
-        } catch (writeErr) {
-          this.logger?.warn("Failed to write tile to local disk cache", { error: (writeErr as Error).message });
+        const declaredLength = Number(response.headers.get("content-length"));
+        if (Number.isFinite(declaredLength) && declaredLength > config.tiles.cache.maxObjectBytes) {
+          await response.body?.cancel();
+          this.recordCacheResult("unavailable", style);
+          res.status(502).send("Tile upstream payload too large");
+          return;
         }
 
+        const body = Buffer.from(await response.arrayBuffer());
+        const contentType = detectTileContentType(body);
+        if (!contentType || body.length > config.tiles.cache.maxObjectBytes) {
+          this.recordCacheResult("unavailable", style);
+          res.status(502).send("Invalid tile response from upstream");
+          return;
+        }
+
+        if (this.tileCache) {
+          try {
+            await this.tileCache.set(cacheKey, body);
+          } catch (err) {
+            this.logger?.warn("Raster tile cache write failed", { error: (err as Error).message });
+          }
+        }
+
+        this.recordCacheResult(this.tileCache ? "miss" : "unavailable", style);
         res.setHeader("Content-Type", contentType);
         res.setHeader("Cache-Control", "public, max-age=2592000, immutable");
         res.setHeader("Access-Control-Allow-Origin", "*");
         res.setHeader("X-Tile-Source", "write-through-cache");
-        res.send(Buffer.from(buffer));
+        res.setHeader("X-Tile-Cache-Status", this.tileCache ? "miss" : "unavailable");
+        res.send(body);
       } finally {
         clearTimeout(timeout);
       }
@@ -191,6 +265,15 @@ export class TileController {
     }
   }
 
+  /**
+   * Send a style document without Express' automatic ETag/freshness handling.
+   * Styles vary by lang and showMainRoads; a conditional 304 can reuse a stale
+   * variant and leave the browser showing the wrong (or blank) style.
+   */
+  private sendStyleDocument(res: Response, style: any): void {
+    res.end(JSON.stringify(style));
+  }
+
   async serveStyle(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const rawStyle = String(req.params.style || "dark").replace(/\.json$/i, "").toLowerCase();
@@ -209,13 +292,16 @@ export class TileController {
       const hasVectorTiles = this.pmTilesReader.isAvailable();
 
       res.setHeader("Content-Type", "application/json; charset=utf-8");
-      // Style output depends on query params, so never serve a stale cached copy.
-      res.setHeader("Cache-Control", "no-cache");
+      // Style output depends on query params (lang + road variant). Browsers
+      // must not reuse or revalidate a previous variant, otherwise toggling
+      // showMainRoads can leave a stale/blank style in the client.
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+      res.setHeader("Pragma", "no-cache");
       res.setHeader("Access-Control-Allow-Origin", "*");
 
       if (hasVectorTiles) {
         const vectorStyle = generateVectorStyle({ baseUrl, style, lang, showMainRoads });
-        res.json(vectorStyle);
+        this.sendStyleDocument(res, vectorStyle);
         return;
       }
 
@@ -261,7 +347,7 @@ export class TileController {
         ],
       };
 
-      res.json(styleSpec);
+      this.sendStyleDocument(res, styleSpec);
     } catch (err) {
       next(err);
     }

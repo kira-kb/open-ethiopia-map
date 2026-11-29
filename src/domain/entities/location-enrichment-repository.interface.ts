@@ -1,15 +1,47 @@
 import { LocationEnrichment } from "./location-enrichment.entity";
-import { LocationConfidence, LocationConfidenceConstructor } from "./location-confidence.entity";
+import {
+  DeliveryConfidenceEventType,
+  LocationConfidence,
+  LocationConfidenceConstructor,
+} from "./location-confidence.entity";
 
 export interface ILocationEnrichmentRepository {
-  save(enrichment: LocationEnrichment): Promise<LocationEnrichment>;
-  findByCoordHash(coordHash: string): Promise<LocationEnrichment[]>;
-  findByUser(userId: string): Promise<LocationEnrichment[]>;
+  save(enrichment: LocationEnrichment, tenantId?: string): Promise<LocationEnrichment>;
+  findByCoordHash(coordHash: string, tenantId?: string): Promise<LocationEnrichment[]>;
+  findByUser(userId: string, tenantId?: string): Promise<LocationEnrichment[]>;
+}
+
+export interface ConfidenceEventApplication {
+  tenantId: string;
+  eventId: string;
+  type: DeliveryConfidenceEventType;
+  deliveryId: string;
+  coordHash: string;
+  occurredAt: Date;
+  locationId?: string;
+  placeId?: string;
+  firstAttempt?: boolean;
+}
+
+export type ConfidenceApplicationOutcome = "APPLIED" | "DUPLICATE" | "STALE_EVENT_IGNORED";
+
+export interface ConfidenceApplicationResult {
+  applied: boolean;
+  duplicate: boolean;
+  confidence: LocationConfidence | null;
+  outcome?: ConfidenceApplicationOutcome;
 }
 
 export interface ILocationConfidenceRepository {
-  findByCoordHash(coordHash: string): Promise<LocationConfidence | null>;
-  findByPlaceId(placeId: string): Promise<LocationConfidence | null>;
-  save(confidence: LocationConfidence): Promise<LocationConfidence>;
-  upsertByCoordHash(coordHash: string, data: Partial<LocationConfidenceConstructor>): Promise<LocationConfidence>;
+  findByCoordHash(coordHash: string, tenantId?: string): Promise<LocationConfidence | null>;
+  findByPlaceId(placeId: string, tenantId?: string): Promise<LocationConfidence | null>;
+  save(confidence: LocationConfidence, tenantId?: string): Promise<LocationConfidence>;
+  upsertByCoordHash(
+    coordHash: string,
+    data: Partial<LocationConfidenceConstructor>,
+    tenantId?: string,
+  ): Promise<LocationConfidence>;
+  applyDeliveryEvent(
+    application: ConfidenceEventApplication,
+  ): Promise<ConfidenceApplicationResult>;
 }

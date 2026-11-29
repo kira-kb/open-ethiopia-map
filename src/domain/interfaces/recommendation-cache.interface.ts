@@ -15,9 +15,19 @@ export interface CachedRecommendation {
 }
 
 export interface IRecommendationCache {
-  get(hash: string): Promise<CachedRecommendation | null>;
-  set(rec: CachedRecommendation): Promise<void>;
-  recordEnrichment(hash: string, acceptedName: string, isEdit: boolean): Promise<void>;
-  recordDelivery(hash: string): Promise<void>;
-  findNearby(lat: number, lng: number, radiusMeters?: number): Promise<CachedRecommendation[]>;
+  get(hash: string, tenantId?: string): Promise<CachedRecommendation | null>;
+  set(rec: CachedRecommendation, tenantId?: string): Promise<void>;
+  recordEnrichment(
+    hash: string,
+    acceptedName: string,
+    isEdit: boolean,
+    tenantId?: string,
+  ): Promise<void>;
+  recordDelivery(hash: string, tenantId?: string): Promise<void>;
+  findNearby(
+    lat: number,
+    lng: number,
+    radiusMeters?: number,
+    tenantId?: string,
+  ): Promise<CachedRecommendation[]>;
 }

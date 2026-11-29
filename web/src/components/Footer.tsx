@@ -1,30 +1,15 @@
-"use client";
-
 import React from "react";
 import Link from "next/link";
 import { API_BASE_URL } from "@/lib/api-config";
 
+const REPOSITORY_URL = "https://github.com/kira-kb/open-ethiopia-map";
+
 export function Footer() {
   return (
-    <footer
-      style={{
-        borderTop: "1px solid var(--border)",
-        background: "rgba(9, 9, 11, 0.95)",
-        marginTop: "5rem",
-        padding: "3.5rem 1.5rem 2.5rem",
-      }}
-    >
-      <div className="container-mapcn">
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-            gap: "2.5rem",
-            marginBottom: "3rem",
-          }}
-        >
-          {/* Col 1: Brand */}
-          <div style={{ gridColumn: "span 1" }}>
+    <footer style={{ borderTop: "1px solid var(--border)", marginTop: "4rem" }}>
+      <div className="dev-main" style={{ paddingTop: "2rem", paddingBottom: "2rem" }}>
+        <div className="dev-grid dev-grid-2">
+          <div className="dev-stack">
             <Link
               href="/"
               style={{
@@ -32,124 +17,72 @@ export function Footer() {
                 alignItems: "center",
                 gap: "0.5rem",
                 textDecoration: "none",
-                color: "#ffffff",
-                fontWeight: 700,
-                fontSize: "1rem",
+                color: "var(--foreground)",
+                fontWeight: 600,
               }}
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" strokeWidth="2.2">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--ring)" strokeWidth="2.2">
                 <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
                 <circle cx="12" cy="10" r="3" />
               </svg>
-              <span>Open Ethiopia Map</span>
+              Open Ethiopia Map
             </Link>
-            <p
-              style={{
-                color: "var(--muted-foreground)",
-                fontSize: "0.85rem",
-                marginTop: "0.75rem",
-                lineHeight: 1.55,
-                maxWidth: "280px",
-              }}
-            >
-              Free & open-source, ready-to-use map components and canonical routing APIs for Ethiopia.
+            <p className="dev-muted" style={{ maxWidth: "420px" }}>
+              A developer-facing map and routing service. Examples use Addis Ababa, the validated named area for this
+              site.
             </p>
           </div>
 
-          {/* Col 2: Product */}
-          <div>
-            <h4 style={{ fontSize: "0.85rem", fontWeight: 600, color: "#ffffff", marginBottom: "0.85rem" }}>
-              Product
-            </h4>
-            <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.6rem", fontSize: "0.85rem" }}>
-              <li>
-                <Link href="/docs" style={{ color: "var(--muted-foreground)", textDecoration: "none" }}>
-                  Documentation
+          <div className="dev-grid dev-grid-2">
+            <div>
+              <span className="dev-label">Developer surface</span>
+              <div className="dev-stack" style={{ gap: "0.4rem" }}>
+                <Link href="/docs" className="dev-muted">
+                  Docs &amp; API
                 </Link>
-              </li>
-              <li>
-                <Link href="/docs#components" style={{ color: "var(--muted-foreground)", textDecoration: "none" }}>
+                <Link href="/components" className="dev-muted">
                   Components
                 </Link>
-              </li>
-              <li>
-                <Link href="/#sandbox" style={{ color: "var(--muted-foreground)", textDecoration: "none" }}>
-                  Interactive Sandbox
+                <Link href="/playground" className="dev-muted">
+                  Playground
                 </Link>
-              </li>
-              <li>
-                <Link href="/docs#api-reference" style={{ color: "var(--muted-foreground)", textDecoration: "none" }}>
-                  API Reference
+                <Link href="/portal" className="dev-muted">
+                  Developer portal
                 </Link>
-              </li>
-            </ul>
-          </div>
-
-          {/* Col 3: Community */}
-          <div>
-            <h4 style={{ fontSize: "0.85rem", fontWeight: 600, color: "#ffffff", marginBottom: "0.85rem" }}>
-              Community
-            </h4>
-            <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.6rem", fontSize: "0.85rem" }}>
-              <li>
-                <a href="https://github.com" target="_blank" rel="noreferrer" style={{ color: "var(--muted-foreground)", textDecoration: "none" }}>
-                  GitHub
+              </div>
+            </div>
+            <div>
+              <span className="dev-label">Reference</span>
+              <div className="dev-stack" style={{ gap: "0.4rem" }}>
+                <Link href="/docs#api-reference" className="dev-muted">
+                  Endpoint catalog
+                </Link>
+                <a href={`${API_BASE_URL}/health/ready`} className="dev-muted" rel="noreferrer">
+                  Health readiness
                 </a>
-              </li>
-              <li>
-                <a href="https://www.openstreetmap.org" target="_blank" rel="noreferrer" style={{ color: "var(--muted-foreground)", textDecoration: "none" }}>
-                  OpenStreetMap Ethiopia
+                <a href={REPOSITORY_URL} className="dev-muted" target="_blank" rel="noreferrer">
+                  Source repository
                 </a>
-              </li>
-              <li>
-                <a href={`${API_BASE_URL}/health`} target="_blank" rel="noreferrer" style={{ color: "var(--muted-foreground)", textDecoration: "none" }}>
-                  System Health
-                </a>
-              </li>
-            </ul>
-          </div>
-
-          {/* Col 4: Resources */}
-          <div>
-            <h4 style={{ fontSize: "0.85rem", fontWeight: 600, color: "#ffffff", marginBottom: "0.85rem" }}>
-              Resources
-            </h4>
-            <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.6rem", fontSize: "0.85rem" }}>
-              <li>
-                <a href="https://maplibre.org" target="_blank" rel="noreferrer" style={{ color: "var(--muted-foreground)", textDecoration: "none" }}>
-                  MapLibre GL
-                </a>
-              </li>
-              <li>
-                <a href="https://ui.shadcn.com" target="_blank" rel="noreferrer" style={{ color: "var(--muted-foreground)", textDecoration: "none" }}>
-                  shadcn/ui
-                </a>
-              </li>
-              <li>
-                <a href="http://project-osrm.org" target="_blank" rel="noreferrer" style={{ color: "var(--muted-foreground)", textDecoration: "none" }}>
-                  OSRM Engine
-                </a>
-              </li>
-            </ul>
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Bottom border & copyright */}
         <div
           style={{
             borderTop: "1px solid var(--border)",
-            paddingTop: "1.5rem",
+            marginTop: "2rem",
+            paddingTop: "1.25rem",
             display: "flex",
             justifyContent: "space-between",
-            alignItems: "center",
             flexWrap: "wrap",
             gap: "0.75rem",
-            fontSize: "0.775rem",
-            color: "var(--muted-foreground)",
           }}
         >
-          <div>&copy; {new Date().getFullYear()} Open Ethiopia Map. Released under the MIT License.</div>
-          <div>100% Free &bull; Zero API Keys &bull; No Watermarks</div>
+          <span className="dev-muted">
+            © {new Date().getFullYear()} Open Ethiopia Map. Released under the MIT License.
+          </span>
+          <span className="dev-muted">Keys are managed in the portal. No service keys are embedded in browser builds.</span>
         </div>
       </div>
     </footer>

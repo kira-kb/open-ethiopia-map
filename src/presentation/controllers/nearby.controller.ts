@@ -1,7 +1,8 @@
 import { Request, Response, NextFunction } from "express";
 import { NearbySearchUseCase } from "../../application/use-cases";
-import { NearbyQuerySchema } from "../dto";
+import { NearbyQuerySchema, NearbyResponseDto } from "../dto";
 import { errorResponse } from "../dto";
+import { Coordinates } from "../../domain/value-objects";
 import { EthiopianTranslator } from "../../domain/services/localization/ethiopian-translator";
 
 export class NearbyController {
@@ -20,7 +21,7 @@ export class NearbyController {
         limit: parsed.limit,
       });
 
-      res.json({
+      const response: NearbyResponseDto = {
         success: true,
         data: {
           places: results.map((p) => ({
@@ -28,13 +29,24 @@ export class NearbyController {
             name: lang === "am" ? EthiopianTranslator.translatePlaceName(p.name, "am") : p.name,
             latitude: p.latitude,
             longitude: p.longitude,
-            city: lang === "am" ? EthiopianTranslator.translateCity(p.address?.city, "am") : p.address?.city,
-            category: lang === "am" ? EthiopianTranslator.translateCategory(p.category, "am") : p.category,
+            city: p.address?.city
+              ? (lang === "am" ? EthiopianTranslator.translateCity(p.address.city, "am") : p.address.city)
+              : undefined,
+            category: p.category
+              ? (lang === "am" ? EthiopianTranslator.translateCategory(p.category, "am") : p.category)
+              : undefined,
             source: p.source,
+            distance: {
+              value: Math.round(
+                new Coordinates(parsed.lat, parsed.lng).distanceTo(new Coordinates(p.latitude, p.longitude)),
+              ),
+              unit: "m",
+            },
           })),
         },
         meta: { total: results.length, lang },
-      });
+      };
+      res.json(response);
     } catch (err: unknown) {
       if (err && typeof err === "object" && "issues" in err) {
         res.status(400).json(errorResponse("VALIDATION_ERROR", "Invalid query parameters", err));

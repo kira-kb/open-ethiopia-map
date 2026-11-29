@@ -20,7 +20,7 @@ export class EnrichmentController {
     private readonly recommendationCache?: IRecommendationCache,
     private readonly eventBus?: IEventBus,
     private readonly logger?: Logger,
-    private readonly invalidateUserCache?: (userId: string) => Promise<number>,
+    private readonly invalidateUserCache?: (tenantId: string, userId: string) => Promise<number>,
   ) {}
 
   async save(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -28,12 +28,26 @@ export class EnrichmentController {
       const parsed = SaveLocationEnrichmentSchema.parse(req.body);
       const { placeId, locationId, finalName, suggestedName, latitude, longitude, locationType, extraDetails, isEdit, userId, sourceProvider, savePlace, savedLabel } = parsed;
 
+      const tenantId = (req as any).tenantId as string | undefined || "default";
+      const authenticatedUserId = (req as any).userId as string | undefined;
+      const apiKeyRole = (req as any).apiKey?.role as string | undefined;
+      const trustedService = apiKeyRole === "service" || apiKeyRole === "admin";
+      const effectiveUserId = authenticatedUserId || (trustedService ? userId : undefined);
+
+      if (!effectiveUserId) {
+        res.status(401).json(errorResponse(
+          "UNAUTHORIZED",
+          "Location enrichment requires a trusted X-User-Id header or a service API key with userId",
+        ));
+        return;
+      }
+
       const coordHash = makeCoordHash(latitude, longitude);
 
       const enrichment = new LocationEnrichment({
         placeId,
         locationId,
-        userId,
+        userId: effectiveUserId,
         suggestedName: suggestedName || undefined,
         finalName,
         locationType: locationType || undefined,
@@ -45,20 +59,21 @@ export class EnrichmentController {
         savedLabel,
         sourceProvider,
       });
-      const saved = await this.enrichmentRepo.save(enrichment);
+      const saved = await this.enrichmentRepo.save(enrichment, tenantId);
       this.logger?.info("Location enrichment saved", { enrichmentId: saved.id, coordHash });
 
       // Update recommendation cache with accepted name (no confidence boost)
       if (this.recommendationCache) {
-        await this.recommendationCache.recordEnrichment(coordHash, finalName, isEdit);
+        await this.recommendationCache.recordEnrichment(coordHash, finalName, isEdit, tenantId);
       }
 
       // Save as user's saved place if requested
       let savedPlaceId: string | undefined;
-      if (savePlace && savedLabel && userId) {
+      if (savePlace && savedLabel && effectiveUserId) {
         try {
           const savedPlace = await this.placeRepo.saveSavedPlace({
-            userId,
+            tenantId,
+            userId: effectiveUserId,
             label: savedLabel,
             name: finalName,
             address: undefined,
@@ -70,18 +85,20 @@ export class EnrichmentController {
           });
           savedPlaceId = savedPlace.id;
         } catch (err) {
-          this.logger?.warn("Failed to save place for user", { userId, error: (err as Error).message });
+          this.logger?.warn("Failed to save place for user", { userId: effectiveUserId, error: (err as Error).message });
         }
       }
 
       // Invalidate user's autocomplete cache (saved place or enrichment may change results)
-      if (this.invalidateUserCache && userId) {
-        await this.invalidateUserCache(userId).catch(() => {});
+      if (this.invalidateUserCache && effectiveUserId) {
+        await this.invalidateUserCache(tenantId, effectiveUserId).catch(() => {});
       }
 
       // Publish enrichment event (not a confirmation — confidence not affected)
       if (this.eventBus) {
-        await this.eventBus.publish(new LocationEnriched(placeId || locationId || "", coordHash, finalName, userId));
+        await this.eventBus.publish(
+          new LocationEnriched(placeId || locationId || "", coordHash, finalName, effectiveUserId, new Date(), tenantId),
+        );
       }
 
       const response: SaveLocationEnrichmentResponseDto = {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { normalizeProfile } from "../../domain/value-objects";
+import { config } from "../../infrastructure/config";
 
 const CoordinateSchema = z.union([
   z.object({
@@ -27,10 +28,17 @@ export const ProfileSchema = z
   })
   .default("driving");
 
+export const MAX_ROUTE_STOPS = Math.max(0, config.routeProvider.osrm.maxRoutePoints - 2);
+
+export const StopsSchema = z.array(CoordinateSchema).max(
+  MAX_ROUTE_STOPS,
+  `At most ${MAX_ROUTE_STOPS} stops are allowed (${config.routeProvider.osrm.maxRoutePoints} points including origin and destination)`,
+);
+
 export const RouteRequestSchema = z.object({
   origin: CoordinateSchema,
   destination: CoordinateSchema,
-  stops: z.array(CoordinateSchema).optional(),
+  stops: StopsSchema.optional(),
   profile: ProfileSchema,
   alternatives: z.number().int().min(0).max(3).optional(),
   steps: z.boolean().optional(),

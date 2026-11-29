@@ -1,4 +1,6 @@
 import { Place, LocationType } from "../entities";
+import type { CoordinateBoundingBox } from "../value-objects";
+import type { PaginationOptions } from "./pagination.interface";
 
 export interface SearchOptions {
   query: string;
@@ -6,6 +8,7 @@ export interface SearchOptions {
   city?: string;
   lat?: number;
   lng?: number;
+  bbox?: CoordinateBoundingBox;
   categories?: string[];
   locationTypes?: LocationType[];
   userId?: string;
@@ -22,6 +25,7 @@ export interface NearbyOptions {
 
 export interface SavedPlaceRecord {
   id: string;
+  tenantId: string;
   userId: string;
   label: string;
   name?: string;
@@ -47,8 +51,18 @@ export interface IPlaceRepository {
   incrementSelectionCount(id: string): Promise<void>;
   recordConfirmation(id: string, acceptedName: string): Promise<void>;
   delete(id: string): Promise<void>;
-  findSavedPlaces(userId: string): Promise<SavedPlaceRecord[]>;
+  findSavedPlaces(
+    tenantId: string,
+    userId: string,
+    pagination?: PaginationOptions,
+  ): Promise<SavedPlaceRecord[]>;
+  countSavedPlaces(tenantId: string, userId: string): Promise<number>;
   saveSavedPlace(record: Omit<SavedPlaceRecord, "id" | "createdAt" | "updatedAt">): Promise<SavedPlaceRecord>;
-  updateSavedPlace(userId: string, placeId: string, data: Partial<Pick<SavedPlaceRecord, "label" | "name" | "address" | "locationType" | "extraDetails" | "city" | "latitude" | "longitude">>): Promise<SavedPlaceRecord>;
-  deleteSavedPlace(userId: string, placeId: string): Promise<void>;
+  updateSavedPlace(
+    tenantId: string,
+    userId: string,
+    placeId: string,
+    data: Partial<Pick<SavedPlaceRecord, "label" | "name" | "address" | "locationType" | "extraDetails" | "city" | "latitude" | "longitude">>,
+  ): Promise<SavedPlaceRecord | null>;
+  deleteSavedPlace(tenantId: string, userId: string, placeId: string): Promise<void>;
 }

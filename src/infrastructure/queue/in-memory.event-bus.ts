@@ -1,11 +1,12 @@
-import { IEventBus, EventHandler } from "../../domain/interfaces";
+import { IEventBus, EventHandler, IMetricsRegistry } from "../../domain/interfaces";
 import { DomainEvent } from "../../domain/events";
 import { Logger } from "../../domain/interfaces";
+import { incrementMetric } from "../metrics/safe-metrics";
 
 export class InMemoryEventBus implements IEventBus {
   private subscribers = new Map<string, Set<EventHandler>>();
 
-  constructor(private readonly logger: Logger) {}
+  constructor(private readonly logger: Logger, private readonly metrics?: IMetricsRegistry) {}
 
   async publish(event: DomainEvent): Promise<void> {
     const eventType = event.constructor.name;
@@ -20,14 +21,14 @@ export class InMemoryEventBus implements IEventBus {
           promises.push(result);
         }
       } catch (err) {
-        this.logger.error("Event handler failed", {
-          eventType,
-          error: (err as Error).message,
-        });
+        this.logHandlerFailure(eventType, err);
       }
     }
 
-    await Promise.allSettled(promises);
+    const results = await Promise.allSettled(promises);
+    for (const result of results) {
+      if (result.status === "rejected") this.logHandlerFailure(eventType, result.reason);
+    }
   }
 
   subscribe(eventType: string, handler: EventHandler): void {
@@ -40,5 +41,13 @@ export class InMemoryEventBus implements IEventBus {
 
   unsubscribe(eventType: string, handler: EventHandler): void {
     this.subscribers.get(eventType)?.delete(handler);
+  }
+
+  private logHandlerFailure(eventType: string, err: unknown): void {
+    this.logger.error("Event handler failed", {
+      eventType,
+      error: (err as Error)?.message ?? String(err),
+    });
+    incrementMetric(this.metrics, "map_inmemory_event_handler_errors", { event_type: eventType });
   }
 }

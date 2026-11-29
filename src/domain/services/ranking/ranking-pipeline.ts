@@ -7,6 +7,9 @@ export interface RankingPipelineContext {
   lat?: number;
   lng?: number;
   city?: string;
+  categories?: string[];
+  type?: string;
+  language?: string;
 }
 
 export interface WeightConfig {
@@ -39,27 +42,39 @@ function computeDistance(lat1: number, lng1: number, lat2?: number, lng2?: numbe
   return R * c;
 }
 
+function normalizeText(value: string): string {
+  return value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+}
+
 function computeWeightedScore(
   r: SearchResult,
   context: RankingPipelineContext,
   weights: WeightConfig = DEFAULT_WEIGHTS,
 ): number {
-  const q = context.normalizedQuery.toLowerCase();
-  const title = r.title.toLowerCase();
+  const q = normalizeText(context.normalizedQuery);
+  const title = normalizeText(r.matchedName || r.title);
+  const label = normalizeText(r.savedLabel || "");
+  const aliases = (r.aliases || []).map(normalizeText).filter(Boolean);
 
   let score = r.score * weights.sourceScore;
 
-  const exactMatch = title === q;
+  const exactMatch = title === q || label === q;
   const prefixMatch = title.startsWith(q);
   const aliasMatch =
-    !exactMatch &&
-    !prefixMatch &&
-    (r.address?.toLowerCase().includes(q) || r.subtitle?.toLowerCase().includes(q) || false);
-  const labelMatch = r.savedLabel?.toLowerCase() === q;
+    aliases.some((alias) => alias === q || alias.includes(q)) ||
+    (!exactMatch &&
+      !prefixMatch &&
+      (normalizeText(r.address || "").includes(q) ||
+        normalizeText(r.subtitle || "").includes(q)));
 
-  if (exactMatch || labelMatch) score += weights.exactMatchBonus;
+  if (exactMatch) score += weights.exactMatchBonus;
   else if (prefixMatch) score += weights.prefixMatchBonus;
   else if (aliasMatch) score += weights.aliasMatchBonus;
+
+  // Language is source evidence, never a reason to fabricate a translated name.
+  if (context.language && r.language && normalizeText(r.language) === normalizeText(context.language)) {
+    score += 0.05;
+  }
 
   if (context.lat !== undefined && context.lng !== undefined) {
     const dist = computeDistance(context.lat, context.lng, r.latitude, r.longitude);
@@ -90,7 +105,7 @@ export class RankingPipeline {
         const existing = seen.get(hash);
         if (!existing) {
           seen.set(hash, r);
-        } else if (r.source === "SAVED_PLACE" || r.source === "PACKMAN") {
+        } else if (r.source === "SAVED_PLACE" || r.source === "PACKMAN" || r.source === "GAZETTEER") {
           // Local sources override external duplicates
           seen.set(hash, r);
         }
@@ -115,8 +130,21 @@ export class RankingPipeline {
         if (aPrefix && !bPrefix) return -1;
         if (!aPrefix && bPrefix) return 1;
 
-        return b.rawScore || 0 - (a.rawScore || 0);
+        return (b.rawScore || 0) - (a.rawScore || 0) || a.title.localeCompare(b.title);
       });
+  }
+
+  filter(results: SearchResult[], context: RankingPipelineContext): SearchResult[] {
+    const categories = (context.categories || []).map(normalizeText).filter(Boolean);
+    const type = normalizeText(context.type || "");
+    if (categories.length === 0 && (!type || type === "all")) return results;
+
+    return results.filter((result) => {
+      if (categories.length > 0 && !categories.includes(normalizeText(result.category || ""))) {
+        return false;
+      }
+      return matchesCoarseType(result, type);
+    });
   }
 
   limit(results: SearchResult[], max: number): SearchResult[] {
@@ -129,8 +157,27 @@ export class RankingPipeline {
     maxResults: number,
   ): SearchResult[] {
     const merged = this.merge(allResults);
-    const ranked = this.rank(merged, context);
+    const filtered = this.filter(merged, context);
+    const ranked = this.rank(filtered, context);
     const normalized = normalize(ranked);
     return this.limit(normalized, maxResults);
   }
+}
+
+const CITY_TYPES = new Set(["CITY", "TOWN", "VILLAGE", "ADDIS ABABA"]);
+const ADDRESS_TYPES = new Set([
+  "STREET", "ROAD", "INTERSECTION", "APARTMENT", "HOUSE", "CONDOMINIUM",
+]);
+
+function matchesCoarseType(result: SearchResult, type: string): boolean {
+  if (!type || type === "all") return true;
+  const actual = normalizeText(result.locationType || result.category || "").toUpperCase();
+  // Missing source evidence stays neutral rather than being inferred from a filter.
+  if (!actual) return true;
+  const isCity = CITY_TYPES.has(actual) || actual.includes("CITY");
+  const isAddress = ADDRESS_TYPES.has(actual) || actual.includes("STREET") || actual.includes("ADDRESS");
+  if (type === "city") return isCity;
+  if (type === "address") return isAddress;
+  if (type === "place") return !isCity && !isAddress;
+  return true;
 }

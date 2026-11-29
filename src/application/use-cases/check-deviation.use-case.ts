@@ -1,7 +1,9 @@
 import { IRouteSessionRepository } from "../../domain/interfaces/route-session-repository.interface";
 import { Logger } from "../../domain/interfaces";
+import { RoutingError } from "../../domain/errors/routing.errors";
 
 export interface CheckDeviationCommand {
+  tenantId?: string;
   sessionId: string;
   latitude: number;
   longitude: number;
@@ -9,9 +11,10 @@ export interface CheckDeviationCommand {
 }
 
 export interface DeviationResult {
-  status: "on_route" | "off_route" | "no_session";
+  status: "on_route" | "off_route" | "no_session" | "unavailable";
   deviationMeters: number;
   thresholdMeters: number;
+  reason?: string;
 }
 
 const DEFAULT_THRESHOLD_METERS = 100;
@@ -69,19 +72,15 @@ function minDistanceToRoute(
   lat: number, lng: number,
   coordinates: [number, number][],
 ): number {
-  if (coordinates.length === 0) return Infinity;
-  if (coordinates.length === 1) {
-    return haversineDistance(lat, lng, coordinates[0][1], coordinates[0][0]);
-  }
+  if (coordinates.length < 2) return Infinity;
 
   let minDist = Infinity;
-  for (let i = 0; i < coordinates.length - 1; i++) {
+  for (let i = 0; i < coordinates.length - 1; i += 1) {
     const [aLng, aLat] = coordinates[i];
     const [bLng, bLat] = coordinates[i + 1];
+    if (![aLng, aLat, bLng, bLat].every(Number.isFinite)) continue;
     const d = pointToSegmentDistance(lat, lng, aLat, aLng, bLat, bLng);
-    if (d < minDist) {
-      minDist = d;
-    }
+    if (d < minDist) minDist = d;
   }
   return minDist;
 }
@@ -93,10 +92,47 @@ export class CheckDeviationUseCase {
   ) {}
 
   async execute(command: CheckDeviationCommand): Promise<DeviationResult> {
-    const threshold = command.thresholdMeters || DEFAULT_THRESHOLD_METERS;
-    const session = await this.repo.findSessionById(command.sessionId);
-    if (!session || !session.geometry?.coordinates?.length) {
+    if (
+      !Number.isFinite(command.latitude) ||
+      !Number.isFinite(command.longitude) ||
+      Math.abs(command.latitude) > 90 ||
+      Math.abs(command.longitude) > 180
+    ) {
+      throw new RoutingError(
+        "VALIDATION_ERROR",
+        "Valid finite latitude and longitude are required",
+        400,
+      );
+    }
+
+    const threshold = command.thresholdMeters ?? DEFAULT_THRESHOLD_METERS;
+    if (!Number.isFinite(threshold) || threshold < 0) {
+      throw new RoutingError(
+        "VALIDATION_ERROR",
+        "thresholdMeters must be a non-negative finite number",
+        400,
+      );
+    }
+
+    const session = await this.repo.findSessionById(command.sessionId, command.tenantId || "default");
+    if (!session || !session.isActive) {
       return { status: "no_session", deviationMeters: 0, thresholdMeters: threshold };
+    }
+    if (!session.geometry?.coordinates?.length) {
+      return {
+        status: "unavailable",
+        deviationMeters: 0,
+        thresholdMeters: threshold,
+        reason: "ROUTE_GEOMETRY_UNAVAILABLE",
+      };
+    }
+    if (session.geometry.coordinates.length < 2) {
+      return {
+        status: "unavailable",
+        deviationMeters: 0,
+        thresholdMeters: threshold,
+        reason: "ROUTE_GEOMETRY_INSUFFICIENT",
+      };
     }
 
     const deviation = minDistanceToRoute(
@@ -104,6 +140,14 @@ export class CheckDeviationUseCase {
       command.longitude,
       session.geometry.coordinates,
     );
+    if (!Number.isFinite(deviation)) {
+      return {
+        status: "unavailable",
+        deviationMeters: 0,
+        thresholdMeters: threshold,
+        reason: "ROUTE_GEOMETRY_INVALID",
+      };
+    }
 
     const isOffRoute = deviation > threshold;
 

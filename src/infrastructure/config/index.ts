@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import crypto from "crypto";
 import path from "path";
 
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
@@ -13,10 +14,76 @@ function envInt(key: string, fallback: number): number {
   return v ? parseInt(v, 10) : fallback;
 }
 
+function envClampedInt(key: string, fallback: number, min: number, max: number): number {
+  const parsed = envInt(key, fallback);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
+
 function envFloat(key: string, fallback: number): number {
   const v = process.env[key];
   return v ? parseFloat(v) : fallback;
 }
+
+function envBool(key: string, fallback: boolean): boolean {
+  const v = process.env[key];
+  if (v === undefined || v === "") return fallback;
+  return v.toLowerCase() === "true";
+}
+
+function envList(key: string): string[] {
+  const v = process.env[key];
+  if (!v) return [];
+  return v
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export interface AuthConfig {
+  requireApiKey: boolean;
+  devBypass: boolean;
+  adminTenantId: string;
+  adminEmail: string;
+  adminPasswordHash: string;
+  adminPasswordSalt: string;
+  adminJwtSecret: string;
+  allowedOrigins: string[];
+}
+
+const telemetryBucketSeconds = envClampedInt("MAP_TELEMETRY_BUCKET_SECONDS", 600, 60, 3600);
+const telemetryMaxSampleAgeSeconds = envClampedInt(
+  "MAP_TELEMETRY_MAX_SAMPLE_AGE_SECONDS", 300, 30, 3600,
+);
+const telemetryFutureSkewSeconds = envClampedInt(
+  "MAP_TELEMETRY_FUTURE_SKEW_SECONDS", 30, 0, 300,
+);
+// Retention must cover the bucket width plus the configured evidence freshness
+// window; otherwise a still-fresh cell can expire before it is read.
+const telemetryRetentionSeconds = Math.max(
+  envClampedInt("MAP_TELEMETRY_RETENTION_SECONDS", 3600, 600, 86400),
+  telemetryBucketSeconds + telemetryMaxSampleAgeSeconds + telemetryFutureSkewSeconds,
+);
+
+const geoAlertUsagePercent = envClampedInt("MAP_GEO_ARCHIVE_ALERT_USAGE_PERCENT", 80, 1, 99);
+const geoRejectUsagePercent = Math.max(
+  geoAlertUsagePercent + 1,
+  envClampedInt("MAP_GEO_ARCHIVE_REJECT_USAGE_PERCENT", 90, 2, 100),
+);
+const geoSecondaryRoot = process.env.MAP_GEO_SECONDARY_ROOT?.trim();
+const dbBackupRoot = process.env.MAP_DB_BACKUP_ROOT?.trim();
+const dbRestoreRoot =
+  process.env.MAP_DB_RESTORE_ROOT?.trim() ||
+  dbBackupRoot ||
+  path.resolve(process.cwd(), "data", "backups");
+const GIB = 1024 * 1024 * 1024;
+const GEOFABRIK_ETHIOPIA_URL = "https://download.geofabrik.de/africa/ethiopia-latest.osm.pbf";
+const legacyImportBatchSize = envClampedInt("IMPORT_BATCH_SIZE", 100, 1, 1000);
+const importBatchSize = envClampedInt("MAP_IMPORT_BATCH_SIZE", legacyImportBatchSize, 1, 1000);
+const legacyImportConcurrency = envClampedInt("IMPORT_MAX_CONCURRENCY", 3, 1, 8);
+const importMaxConcurrency = envClampedInt(
+  "MAP_IMPORT_MAX_CONCURRENCY", legacyImportConcurrency, 1, 8,
+);
 
 export const config = {
   server: {
@@ -27,11 +94,44 @@ export const config = {
   database: {
     url: env("MAP_DATABASE_URL", "") || env("DATABASE_URL", ""),
     neonUrl: env("MAP_DATABASE_URL_UNPOOLED", "") || env("DATABASE_URL_UNPOOLED", ""),
+    statementTimeoutMs: envClampedInt("MAP_DATABASE_STATEMENT_TIMEOUT_MS", 30000, 1000, 60000),
+    pool: {
+      maxConnections: envClampedInt("MAP_DATABASE_POOL_MAX", 10, 1, 100),
+      idleTimeoutMs: envClampedInt("MAP_DATABASE_POOL_IDLE_TIMEOUT_MS", 30000, 1000, 600000),
+      connectionTimeoutMs: envClampedInt("MAP_DATABASE_POOL_CONNECTION_TIMEOUT_MS", 5000, 100, 60000),
+    },
+  },
+  tiles: {
+    cache: {
+      enabled: envBool("MAP_TILE_CACHE_ENABLED", true),
+      directory: env("MAP_TILE_CACHE_DIR", path.resolve(process.cwd(), "var", "cache", "tiles")),
+      maxBytes: envClampedInt("MAP_TILE_CACHE_MAX_BYTES", 512 * 1024 * 1024, 1024 * 1024, 10 * 1024 * 1024 * 1024),
+      maxFiles: envClampedInt("MAP_TILE_CACHE_MAX_FILES", 20000, 100, 500000),
+      ttlSeconds: envClampedInt("MAP_TILE_CACHE_TTL_SECONDS", 86400, 60, 30 * 86400),
+      maxObjectBytes: envClampedInt("MAP_TILE_CACHE_MAX_OBJECT_BYTES", 5 * 1024 * 1024, 1024, 50 * 1024 * 1024),
+    },
+    upstreamTimeoutMs: envClampedInt("MAP_TILE_UPSTREAM_TIMEOUT_MS", 6000, 500, 30000),
   },
 
   redis: {
     url: env("MAP_REDIS_URL", "redis://localhost:6379/1"),
+    connectTimeoutMs: envClampedInt("MAP_REDIS_CONNECT_TIMEOUT_MS", 1500, 100, 30000),
+    commandTimeoutMs: envClampedInt("MAP_REDIS_COMMAND_TIMEOUT_MS", 2000, 100, 30000),
+    maxReconnectAttempts: envClampedInt("MAP_REDIS_MAX_RECONNECT_ATTEMPTS", 5, 1, 100),
+    reconnectBaseDelayMs: envClampedInt("MAP_REDIS_RECONNECT_BASE_DELAY_MS", 200, 50, 5000),
+    reconnectMaxDelayMs: envClampedInt("MAP_REDIS_RECONNECT_MAX_DELAY_MS", 5000, 100, 60000),
   },
+
+  auth: {
+    requireApiKey: envBool("MAP_REQUIRE_API_KEY", true),
+    devBypass: envBool("MAP_DEV_AUTH_BYPASS", false),
+    adminTenantId: env("MAP_ADMIN_TENANT_ID", "admin"),
+    adminEmail: env("MAP_ADMIN_EMAIL", ""),
+    adminPasswordHash: env("MAP_ADMIN_PASSWORD_HASH", ""),
+    adminPasswordSalt: env("MAP_ADMIN_PASSWORD_SALT", ""),
+    adminJwtSecret: env("ADMIN_JWT_SECRET", ""),
+    allowedOrigins: envList("ALLOWED_ORIGINS"),
+  } satisfies AuthConfig,
 
   routeProvider: {
     primary: env("MAP_ROUTE_PROVIDER", "osrm"),
@@ -44,7 +144,7 @@ export const config = {
     },
     graphhopper: {
       baseUrl: env("GRAPHHOPPER_BASE_URL", "https://graphhopper.com/api/1"),
-      apiKey: env("GRAPHHOPPER_API_KEY", "default_key"),
+      apiKey: env("GRAPHHOPPER_API_KEY", ""),
       timeoutMs: envInt("GRAPHHOPPER_TIMEOUT_MS", 6000),
     },
   },
@@ -57,6 +157,89 @@ export const config = {
     },
     nominatim: {
       baseUrl: env("NOMINATIM_BASE_URL", "https://nominatim.openstreetmap.org"),
+    },
+  },
+
+  matrix: {
+    maxCells: Math.max(1, envInt("MAP_MATRIX_MAX_CELLS", 1000)),
+    ttlSeconds: Math.max(1, envInt("MAP_MATRIX_CACHE_TTL_SECONDS", 30)),
+    maxChunkConcurrency: Math.max(1, envInt("MAP_MATRIX_MAX_CHUNK_CONCURRENCY", 4)),
+  },
+
+  telemetry: {
+    cellPrecision: envClampedInt("MAP_TELEMETRY_CELL_PRECISION", 3, 1, 6),
+    bucketSeconds: telemetryBucketSeconds,
+    retentionSeconds: telemetryRetentionSeconds,
+    maxSampleAgeSeconds: telemetryMaxSampleAgeSeconds,
+    maxFutureSkewSeconds: telemetryFutureSkewSeconds,
+    minSamplesForConsumer: envClampedInt("MAP_TELEMETRY_MIN_SAMPLES", 3, 1, 100),
+    maxConsumerCells: envClampedInt("MAP_TELEMETRY_MAX_CONSUMER_CELLS", 25, 1, 100),
+    baselineSpeedKmh: {
+      driving: 45,
+      bajaj: 30,
+      cycling: 15,
+      walking: 5,
+      motorcycle: 40,
+    } as Record<string, number>,
+  },
+
+  confidence: {
+    minSamples: envClampedInt("MAP_CONFIDENCE_MIN_SAMPLES", 3, 1, 100),
+    halfLifeDays: envClampedInt("MAP_CONFIDENCE_HALF_LIFE_DAYS", 30, 1, 365),
+    maxEventAgeSeconds: envClampedInt("MAP_CONFIDENCE_MAX_EVENT_AGE_SECONDS", 2592000, 60, 31536000),
+    maxFutureSkewSeconds: envClampedInt("MAP_CONFIDENCE_FUTURE_SKEW_SECONDS", 60, 0, 3600),
+    streamBatchSize: envClampedInt("MAP_EVENT_STREAM_BATCH_SIZE", 20, 1, 100),
+    streamBlockMs: envClampedInt("MAP_EVENT_STREAM_BLOCK_MS", 1000, 100, 10000),
+    streamMaxIdleMs: envClampedInt("MAP_EVENT_STREAM_MAX_IDLE_MS", 30000, 1000, 600000),
+    streamMaxAttempts: envClampedInt("MAP_EVENT_STREAM_MAX_ATTEMPTS", 5, 1, 20),
+    consumerName: env("MAP_EVENT_CONSUMER_NAME", "map-service"),
+  },
+
+  eventRetention: {
+    sweepIntervalMs: envClampedInt("MAP_EVENT_RETENTION_SWEEP_INTERVAL_MS", 60000, 1000, 3600000),
+    batchSize: envClampedInt("MAP_EVENT_RETENTION_BATCH_SIZE", 500, 10, 5000),
+    streamMaxAgeSeconds: envClampedInt("MAP_EVENT_STREAM_RETENTION_MAX_AGE_SECONDS", 604800, 3600, 2592000),
+    streamMaxEntries: envClampedInt("MAP_EVENT_STREAM_RETENTION_MAX_ENTRIES", 50000, 100, 1000000),
+    dlqMaxAgeSeconds: envClampedInt("MAP_EVENT_DLQ_RETENTION_MAX_AGE_SECONDS", 2592000, 3600, 31536000),
+    dlqMaxEntries: envClampedInt("MAP_EVENT_DLQ_RETENTION_MAX_ENTRIES", 10000, 10, 200000),
+  },
+
+  geoArchive: {
+    root: path.resolve(env("MAP_GEO_ARCHIVE_ROOT", path.resolve(process.cwd(), "data", "geo-archive"))),
+    maxDatasetBytes: envClampedInt("MAP_GEO_ARCHIVE_MAX_DATASET_BYTES", 5 * GIB, 1024 * 1024, 100 * GIB),
+    maxRootBytes: envClampedInt("MAP_GEO_ARCHIVE_MAX_ROOT_BYTES", 50 * GIB, GIB, 1000 * GIB),
+    alertUsagePercent: geoAlertUsagePercent,
+    rejectUsagePercent: geoRejectUsagePercent,
+    downloadTimeoutMs: envClampedInt("MAP_GEO_ARCHIVE_DOWNLOAD_TIMEOUT_MS", 60000, 1000, 600000),
+    maxDownloadAttempts: envClampedInt("MAP_GEO_ARCHIVE_DOWNLOAD_MAX_ATTEMPTS", 3, 1, 10),
+    retryDelayMs: envClampedInt("MAP_GEO_ARCHIVE_DOWNLOAD_RETRY_DELAY_MS", 500, 0, 30000),
+  },
+
+  geoSecondary: {
+    enabled: Boolean(geoSecondaryRoot),
+    root: geoSecondaryRoot ? path.resolve(geoSecondaryRoot) : "",
+  },
+
+  dbBackup: {
+    root: path.resolve(dbBackupRoot || path.resolve(process.cwd(), "data", "backups")),
+    execute: envBool("MAP_DB_BACKUP_EXECUTE", false),
+    databaseUrl: process.env.MAP_DB_BACKUP_DATABASE_URL?.trim() || "",
+    label: env("MAP_DB_BACKUP_LABEL", "packman_maps"),
+    timeoutMs: envClampedInt("MAP_DB_BACKUP_TIMEOUT_MS", 300000, 1000, 3600000),
+  },
+
+  dbRestore: {
+    root: path.resolve(dbRestoreRoot),
+    execute: envBool("MAP_DB_RESTORE_EXECUTE", false),
+    confirmIsolated: envBool("MAP_DB_RESTORE_CONFIRM_ISOLATED", false),
+    targetUrl: process.env.MAP_DB_RESTORE_DATABASE_URL?.trim() || "",
+    minTables: envClampedInt("MAP_DB_RESTORE_MIN_TABLES", 1, 1, 100000),
+    timeoutMs: envClampedInt("MAP_DB_RESTORE_TIMEOUT_MS", 600000, 1000, 3600000),
+  },
+
+  geoSources: {
+    geofabrikEthiopia: {
+      url: env("MAP_GEO_SOURCE_GEOFABRIK_ETHIOPIA_URL", GEOFABRIK_ETHIOPIA_URL),
     },
   },
 
@@ -77,10 +260,75 @@ export const config = {
     maxLimit: envInt("AUTOCOMPLETE_MAX_LIMIT", 25),
     confidenceThreshold: envFloat("AUTOCOMPLETE_CONFIDENCE_THRESHOLD", 0.85),
     reverseRadius: envInt("REVERSE_GEOCODE_DEFAULT_RADIUS", 50),
+    maxNearbyRadius: envClampedInt("MAP_NEARBY_MAX_RADIUS", 5000, 50, 25000),
+    maxReverseRadius: envClampedInt("MAP_REVERSE_MAX_RADIUS", 500, 50, 5000),
   },
 
   import: {
-    batchSize: envInt("IMPORT_BATCH_SIZE", 100),
-    maxConcurrency: envInt("IMPORT_MAX_CONCURRENCY", 3),
+    batchSize: importBatchSize,
+    maxConcurrency: importMaxConcurrency,
   },
 };
+
+// SHA-256 fingerprints of credentials exposed in earlier commits/docs.
+// Storing fingerprints avoids re-publishing the raw revoked secrets while
+// still preventing them from being reused through environment variables.
+const COMPROMISED_VALUE_HASHES = new Set([
+  "987492964c1c7b0a0a1d9c2b17876a40cea56480338d20a0ebb5badd17759d69",
+  "595a8e40bcbac8e0189cd020e7d138b02d038d8c197943be366229bda778999f",
+  "dc5354863e244f70f553aa22a3408c8005a694edc95d9e9e7580649e8825b394",
+  "b45c9b0e06eabdaf9cbc14cdcbee25145446c0403cf3135dab0103d91bc703a2",
+  "b6bc7b58510319a151d168ba3d5aecb3ac0a9708d06dd930f37fbc89b6cdc697",
+  "6faf683e81f63f14860b22280a1e4f3e2eff8aca71e2cdd7be51756e34856ad7",
+  "8907afb0cb06fdd7abd3710f1d199a0aaeafef195c02db32ed0b807286893fe8",
+]);
+
+export function isCompromisedSecret(value: string): boolean {
+  if (!value) return false;
+  return COMPROMISED_VALUE_HASHES.has(
+    crypto.createHash("sha256").update(value).digest("hex"),
+  );
+}
+
+function assertNotCompromised(name: string, value: string): void {
+  if (isCompromisedSecret(value)) {
+    throw new Error(`${name} uses a revoked/compromised value. Generate and configure a new secret.`);
+  }
+}
+
+export function validateProductionConfig(): void {
+  const isProduction = config.server.nodeEnv === "production";
+  const auth = config.auth;
+
+  if (isProduction && auth.devBypass) {
+    throw new Error("MAP_DEV_AUTH_BYPASS cannot be enabled in production.");
+  }
+  if (isProduction && !auth.requireApiKey) {
+    throw new Error("MAP_REQUIRE_API_KEY must be true in production.");
+  }
+  if (!config.database.url) {
+    throw new Error("MAP_DATABASE_URL is required.");
+  }
+
+  assertNotCompromised("ADMIN_JWT_SECRET", auth.adminJwtSecret);
+  assertNotCompromised("MAP_ADMIN_PASSWORD_HASH", auth.adminPasswordHash);
+  assertNotCompromised("MAP_ADMIN_PASSWORD_SALT", auth.adminPasswordSalt);
+
+  if (isProduction) {
+    if (!auth.adminEmail) throw new Error("MAP_ADMIN_EMAIL is required.");
+    if (!auth.adminPasswordHash) throw new Error("MAP_ADMIN_PASSWORD_HASH is required.");
+    if (!auth.adminPasswordSalt) throw new Error("MAP_ADMIN_PASSWORD_SALT is required.");
+    if (auth.adminJwtSecret.length < 32) {
+      throw new Error("ADMIN_JWT_SECRET must be at least 32 characters in production.");
+    }
+    if (auth.allowedOrigins.length === 0 || auth.allowedOrigins.includes("*")) {
+      throw new Error("ALLOWED_ORIGINS must contain an explicit allowlist in production.");
+    }
+    const usesGraphHopper =
+      config.routeProvider.primary === "graphhopper" ||
+      config.routeProvider.fallback === "graphhopper";
+    if (usesGraphHopper && !config.routeProvider.graphhopper.apiKey) {
+      throw new Error("GRAPHHOPPER_API_KEY is required when GraphHopper is configured.");
+    }
+  }
+}

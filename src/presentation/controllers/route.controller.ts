@@ -21,6 +21,7 @@ export class RouteController {
         alternatives: parsed.alternatives,
         steps: parsed.steps,
         lang,
+        tenantId: (req as any).tenantId,
       });
 
       const response: RouteResponseDto = {

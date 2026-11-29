@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { AuthenticatedRequest } from "../middleware/api-key-auth";
 import { ComputeMatrixUseCase } from "../../application/use-cases/compute-matrix.use-case";
 import { MatrixRequestSchema } from "../dto/matrix.dto";
 import { Logger } from "../../domain/interfaces";
@@ -22,7 +23,10 @@ export class MatrixController {
       }
 
       const lang = EthiopianTranslator.resolveLanguage(req);
-      const result = await this.computeMatrixUseCase.execute(parsed.data);
+      const result = await this.computeMatrixUseCase.execute({
+        ...parsed.data,
+        tenantId: (req as AuthenticatedRequest).tenantId || "default",
+      });
 
       const durationsFormatted = result.durations.map((row) =>
         row.map((seconds) =>
@@ -38,7 +42,7 @@ export class MatrixController {
         : undefined;
 
       res.json({
-        success: true,
+        success: result.state === "real" || result.state === "estimated",
         lang,
         ...result,
         durationsFormatted,

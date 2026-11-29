@@ -2,6 +2,7 @@ import {
   Place,
   PlaceSource,
   LocationType,
+  PackManAddress,
 } from "../../../../domain/entities";
 
 interface PhotonFeature {
@@ -74,7 +75,7 @@ export class PhotonGeocodeMapper {
         street: props.street,
         houseNumber: props.housenumber,
         city: props.city,
-        subcity: props.state,
+        subcity: undefined,
         region: props.state,
         country: props.country || "Ethiopia",
         postalCode: props.postcode,
@@ -89,7 +90,7 @@ export class PhotonGeocodeMapper {
           buildingName,
           roadName: props.street,
           city: props.city,
-          subcity: props.state,
+          providerState: props.state,
           displayName: [props.name, props.street, props.city].filter(Boolean).join(", "),
         },
       });
@@ -97,16 +98,14 @@ export class PhotonGeocodeMapper {
   }
 
   mapReverseGeocode(raw: unknown): {
-    address: import("../../../../domain/entities").PackManAddress;
+    address: PackManAddress;
     places: Place[];
   } {
     const response = raw as PhotonResponse;
     const feature = response.features?.[0];
     if (!feature) {
       return {
-        address: new (require("../../../../domain/entities").PackManAddress)(
-          undefined, undefined, undefined, undefined, undefined, "Ethiopia",
-        ),
+        address: PackManAddress.fromComponents({ country: "Ethiopia" }),
         places: [],
       };
     }
@@ -114,12 +113,11 @@ export class PhotonGeocodeMapper {
     const props = feature.properties;
     const coords = feature.geometry.coordinates;
 
-    const { PackManAddress } = require("../../../../domain/entities");
     const address = PackManAddress.fromComponents({
       street: props.street,
       building: props.housenumber,
       city: props.city,
-      subcity: props.state,
+      subcity: undefined,
       region: props.state,
       country: props.country || "Ethiopia",
       postcode: props.postcode,
@@ -133,7 +131,7 @@ export class PhotonGeocodeMapper {
       street: props.street,
       houseNumber: props.housenumber,
       city: props.city,
-      subcity: props.state,
+      subcity: undefined,
       region: props.state,
       country: props.country || "Ethiopia",
       postalCode: props.postcode,
@@ -144,6 +142,7 @@ export class PhotonGeocodeMapper {
         officialName: props.name,
         roadName: props.street,
         city: props.city,
+        providerState: props.state,
         displayName: [props.name, props.street, props.city].filter(Boolean).join(", "),
       },
     });

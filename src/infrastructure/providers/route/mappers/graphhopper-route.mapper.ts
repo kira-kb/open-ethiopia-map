@@ -1,11 +1,18 @@
 import { PackManRoute, RouteGeometry } from "../../../../domain/entities";
 import { Coordinates, Distance, Duration } from "../../../../domain/value-objects";
+import { RoutingError } from "../../../../domain/errors/routing.errors";
+import {
+  assertFiniteNonNegative,
+  assertLineStringCoordinates,
+  isValidLineStringCoordinates,
+} from "../../../../domain/services/routing/route-response-validation";
 
 interface GraphHopperInstruction {
   text: string;
   distance: number;
   time: number;
   sign?: number;
+  geometry?: { type: string; coordinates: [number, number][] };
 }
 
 interface GraphHopperPath {
@@ -26,17 +33,46 @@ interface GraphHopperResponse {
 export class GraphHopperRouteMapper {
   map(raw: unknown, providerName: string): PackManRoute[] {
     const response = raw as GraphHopperResponse;
-    if (!response.paths?.length) return [];
+
+    if (!Array.isArray(response?.paths) || response.paths.length === 0) {
+      throw new RoutingError(
+        "PROVIDER_RESPONSE_INVALID",
+        `GraphHopper routing failed: ${response?.message || "no paths returned"}`,
+        502,
+        { message: response?.message },
+      );
+    }
 
     return response.paths.map((path, idx) => {
-      const coords = path.points.coordinates;
+      assertFiniteNonNegative(path.distance, "GraphHopper route distance");
+      assertFiniteNonNegative(path.time, "GraphHopper route duration");
+
+      if (path.points?.type && path.points.type !== "LineString") {
+        throw new RoutingError(
+          "PROVIDER_RESPONSE_INVALID",
+          "GraphHopper response has unsupported geometry type",
+          502,
+          { type: path.points.type },
+        );
+      }
+
+      const coords = assertLineStringCoordinates(path.points?.coordinates, "GraphHopper route geometry");
+
+      for (const step of path.instructions || []) {
+        assertFiniteNonNegative(step.distance, "GraphHopper step distance");
+        assertFiniteNonNegative(step.time, "GraphHopper step duration");
+        if (step.text === undefined || step.text === null) {
+          throw new RoutingError(
+            "PROVIDER_RESPONSE_INVALID",
+            "GraphHopper response has an invalid instruction",
+            502,
+          );
+        }
+      }
 
       return new PackManRoute(
         `route_${providerName}_${idx}`,
-        {
-          type: "LineString",
-          coordinates: coords,
-        },
+        { type: "LineString", coordinates: coords },
         new Distance(path.distance, "m"),
         new Duration(path.time / 1000, "s"),
         [
@@ -58,7 +94,9 @@ export class GraphHopperRouteMapper {
           modifier: String(step.sign || 0),
           geometry: {
             type: "LineString",
-            coordinates: coords,
+            coordinates: isValidLineStringCoordinates(step.geometry?.coordinates)
+              ? step.geometry.coordinates
+              : coords,
           } as RouteGeometry,
         })),
       );

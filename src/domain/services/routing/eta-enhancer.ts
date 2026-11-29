@@ -22,25 +22,23 @@ export class EtaEnhancer {
     route: PackManRoute,
     profile: RouteProfile,
     currentTime: Date = new Date(),
+    observedTraffic?: { multiplier: number; zoneName?: string } | null,
   ): EnhancedRouteDetails {
     const coords = route.geometry.coordinates;
     const distanceMeters = route.distance.inMeters();
     let durationSeconds = route.duration.inSeconds();
+    const nonMotorized =
+      profile === RouteProfile.WALKING || profile === RouteProfile.CYCLING;
 
-    // 1. Vehicle / Mode specific Speed Calibration
-    if (profile === RouteProfile.BAJAJ) {
+    // 1. Motorized vehicle speed calibration. Pedestrian and bicycle ETAs come
+    // from a profile-aware provider and must not be replaced with flat speeds.
+    if (!nonMotorized && profile === RouteProfile.BAJAJ) {
       // In Ethiopian cities, practical Bajaj speed is capped at 30 km/h (8.33 m/s)
       const minBajajSeconds = Math.round(distanceMeters / 8.33);
       if (durationSeconds < minBajajSeconds) {
         durationSeconds = minBajajSeconds;
       }
-    } else if (profile === RouteProfile.WALKING) {
-      // Pedestrian average walking pace: 4.5 km/h (1.25 m/s)
-      durationSeconds = Math.max(1, Math.round(distanceMeters / 1.25));
-    } else if (profile === RouteProfile.CYCLING) {
-      // Bicycle average city speed: 15 km/h (4.17 m/s)
-      durationSeconds = Math.max(1, Math.round(distanceMeters / 4.17));
-    } else if (profile === RouteProfile.MOTORCYCLE) {
+    } else if (!nonMotorized && profile === RouteProfile.MOTORCYCLE) {
       // Motorcycle: agile in dense urban traffic
       const minMotoSeconds = Math.round(distanceMeters / 11.11); // 40 km/h cap
       durationSeconds = Math.max(minMotoSeconds, Math.round(durationSeconds * 0.9));
@@ -64,20 +62,23 @@ export class EtaEnhancer {
     const unpavedPercent = Math.round((unpavedCount / totalSteps) * 100);
     const asphaltPercent = Math.max(0, 100 - cobblestonePercent - unpavedPercent);
 
-    // Apply surface drag factor according to mode of transit
-    if (profile === RouteProfile.WALKING) {
-      const walkingSurfaceFactor = 1.0 + (unpavedPercent * 0.002);
-      durationSeconds = Math.round(durationSeconds * walkingSurfaceFactor);
-    } else if (profile === RouteProfile.CYCLING) {
-      const cyclingSurfaceFactor = 1.0 + (cobblestonePercent * 0.003) + (unpavedPercent * 0.006);
-      durationSeconds = Math.round(durationSeconds * cyclingSurfaceFactor);
-    } else {
+    // Apply surface drag only to motorized estimates. Foot/bike providers
+    // already account for path surface in their own duration model.
+    if (!nonMotorized) {
       const surfaceDragFactor = 1.0 + (cobblestonePercent * 0.004) + (unpavedPercent * 0.008);
       durationSeconds = Math.round(durationSeconds * surfaceDragFactor);
     }
 
-    // 3. Dynamic Traffic & Rush-Hour Multiplier
-    const { multiplier, zoneName } = getActiveTrafficMultiplier(coords, currentTime);
+    // 3. Dynamic Traffic: observed evidence wins when sufficient and fresh.
+    // The static rush-hour model is motorized-only; it must not distort walking
+    // or cycling ETAs when no profile-specific evidence exists.
+    const staticTraffic = nonMotorized
+      ? { multiplier: 1, zoneName: undefined as string | undefined }
+      : getActiveTrafficMultiplier(coords, currentTime);
+    const hasObservedTraffic =
+      observedTraffic && Number.isFinite(observedTraffic.multiplier) && observedTraffic.multiplier > 0;
+    const multiplier = hasObservedTraffic ? observedTraffic.multiplier : staticTraffic.multiplier;
+    const zoneName = hasObservedTraffic ? observedTraffic.zoneName : staticTraffic.zoneName;
     const trafficAdjustedSeconds = Math.round(durationSeconds * multiplier);
     const delaySeconds = trafficAdjustedSeconds - durationSeconds;
 

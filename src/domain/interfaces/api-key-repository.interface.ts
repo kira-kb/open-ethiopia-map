@@ -1,25 +1,49 @@
-import { ApiKey, ApiKeyProps } from "../entities/api-key.entity";
+import { ApiKey, ApiKeyPermission, ApiKeyRole } from "../entities/api-key.entity";
 
 export interface CreateApiKeyDto {
   name: string;
-  role: "service" | "public" | "admin";
+  role: ApiKeyRole;
+  tenantId: string;
   rateLimit?: number;
   allowedOrigins?: string[];
+  permissions?: ApiKeyPermission[];
+  expiresAt?: Date | null;
 }
 
 export interface UpdateApiKeyDto {
   name?: string;
   rateLimit?: number;
   allowedOrigins?: string[];
+  permissions?: ApiKeyPermission[];
   isActive?: boolean;
+  expiresAt?: Date | null;
+}
+
+export interface CreateApiKeyResult {
+  key: ApiKey;
+  secret: string;
+}
+
+export interface RotateApiKeyResult {
+  key: ApiKey;
+  secret: string;
+}
+
+export interface RecordUsageContext {
+  tenantId: string;
+  method: string;
+  path: string;
+  statusCode?: number;
 }
 
 export interface IApiKeyRepository {
-  findByKey(key: string): Promise<ApiKey | null>;
+  findBySecret(secret: string): Promise<ApiKey | null>;
+  findByPrefix(keyPrefix: string): Promise<ApiKey | null>;
   findById(id: string): Promise<ApiKey | null>;
-  listAll(): Promise<ApiKey[]>;
-  create(dto: CreateApiKeyDto): Promise<ApiKey>;
-  update(id: string, dto: UpdateApiKeyDto): Promise<ApiKey | null>;
-  delete(id: string): Promise<boolean>;
-  recordUsage(id: string): Promise<void>;
+  listAll(tenantId?: string): Promise<ApiKey[]>;
+  create(dto: CreateApiKeyDto): Promise<CreateApiKeyResult>;
+  update(id: string, dto: UpdateApiKeyDto, actor?: string): Promise<ApiKey | null>;
+  revoke(id: string, actor?: string): Promise<boolean>;
+  rotate(id: string, actor?: string): Promise<RotateApiKeyResult | null>;
+  recordUsage(id: string, context: RecordUsageContext): Promise<void>;
 }

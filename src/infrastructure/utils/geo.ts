@@ -17,17 +17,38 @@ export function toRad(deg: number): number {
   return (deg * Math.PI) / 180;
 }
 
+export interface BoundingBox {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
 export function boundingBox(
   lat: number,
   lng: number,
   radiusMeters: number,
-): { minLat: number; maxLat: number; minLng: number; maxLng: number } {
+): BoundingBox {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(radiusMeters) || radiusMeters < 0) {
+    throw new RangeError("Invalid bounding-box input");
+  }
+
+  const clampedLat = Math.max(-90, Math.min(90, lat));
+  const normalizedLng = ((((lng + 180) % 360) + 360) % 360) - 180;
   const latDelta = (radiusMeters / 6371000) * (180 / Math.PI);
-  const lngDelta = latDelta / Math.cos(toRad(lat));
+  const lngDelta = latDelta / Math.max(Math.cos(toRad(clampedLat)), 1e-6);
+
   return {
-    minLat: lat - latDelta,
-    maxLat: lat + latDelta,
-    minLng: lng - lngDelta,
-    maxLng: lng + lngDelta,
+    minLat: Math.max(-90, clampedLat - latDelta),
+    maxLat: Math.min(90, clampedLat + latDelta),
+    minLng: Math.max(-180, normalizedLng - lngDelta),
+    maxLng: Math.min(180, normalizedLng + lngDelta),
   };
+}
+
+export function coordinateCacheKey(lat: number, lng: number): string {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    throw new RangeError("Invalid coordinates for cache key");
+  }
+  return `${lat.toFixed(7)}:${lng.toFixed(7)}`;
 }

@@ -142,7 +142,7 @@ describe("Production Dispatch Matrix, Session Delivery Cache, and Amharic Locali
       expect(cachedData?.profile).toBe("bajaj");
 
       // Invalidate with deliveryId
-      await sessionCache.invalidate("sess_addis_delivery_991", "del_order_5521");
+      await sessionCache.invalidate("sess_addis_delivery_991", "default", "del_order_5521");
       expect(await sessionCache.get("sess_addis_delivery_991")).toBeNull();
       expect(await sessionCache.getSessionIdByDeliveryId("del_order_5521")).toBeNull();
     });

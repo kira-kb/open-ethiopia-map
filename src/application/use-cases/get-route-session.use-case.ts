@@ -12,44 +12,56 @@ export class GetRouteSessionUseCase {
     private readonly logger: Logger,
   ) {}
 
-  async execute(sessionId: string): Promise<RouteSession | null> {
-    const session = await this.sessionRepo.findSessionById(sessionId);
+  async execute(sessionId: string, tenantId: string = "default"): Promise<RouteSession | null> {
+    const session = await this.sessionRepo.findSessionById(sessionId, tenantId);
     if (!session) return null;
 
-    // Populate/refresh write-through cache with sliding expiration
-    await this.sessionCache.set({
-      id: session.id,
-      deliveryId: session.deliveryId,
-      provider: session.provider,
-      profile: session.profile,
-      distanceMeters: session.distanceMeters,
-      durationSeconds: session.durationSeconds,
-      geometry: session.geometry,
-      instructions: session.instructions,
-      currentRevision: session.currentRevision,
-      status: session.status,
-    });
-
+    await this.refreshCache(session, tenantId);
     return session;
   }
 
-  async executeByDeliveryId(deliveryId: string): Promise<RouteSession | null> {
-    // 1. Fast-path: check delivery cache index to resolve sessionId
-    const cachedSessionId = await this.sessionCache.getSessionIdByDeliveryId(deliveryId);
+  async executeByDeliveryId(
+    deliveryId: string,
+    tenantId: string = "default",
+  ): Promise<RouteSession | null> {
+    // The cache is only a deliveryId -> sessionId hint; DB state is authoritative.
+    const cachedSessionId = await this.sessionCache.getSessionIdByDeliveryId(deliveryId, tenantId);
     if (cachedSessionId) {
-      const session = await this.sessionRepo.findSessionById(cachedSessionId);
-      if (session) {
-        // Refresh sliding TTL on active driver poll
-        await this.sessionCache.get(cachedSessionId);
+      const cachedSession = await this.sessionCache.get(cachedSessionId, tenantId);
+      const session = await this.sessionRepo.findSessionById(cachedSessionId, tenantId);
+
+      if (
+        session &&
+        session.deliveryId === deliveryId &&
+        session.isActive &&
+        (!cachedSession || cachedSession.deliveryId === deliveryId)
+      ) {
         return session;
+      }
+
+      if (cachedSession && cachedSession.deliveryId !== deliveryId) {
+        this.logger.warn("Discarding stale session cache entry", {
+          tenantId,
+          deliveryId,
+          cachedSessionId,
+        });
+        await this.sessionCache.invalidate(cachedSessionId, tenantId, cachedSession.deliveryId);
       }
     }
 
-    // 2. DB fallback
-    const session = await this.sessionRepo.findSessionByDeliveryId(deliveryId);
+    const session = await this.sessionRepo.findSessionByDeliveryId(deliveryId, tenantId);
     if (!session) return null;
 
-    // 3. Warm the delivery index and session cache
+    await this.refreshCache(session, tenantId);
+    return session;
+  }
+
+  private async refreshCache(session: RouteSession, tenantId: string): Promise<void> {
+    if (!session.isActive) {
+      await this.sessionCache.invalidate(session.id, tenantId, session.deliveryId);
+      return;
+    }
+
     await this.sessionCache.set({
       id: session.id,
       deliveryId: session.deliveryId,
@@ -61,8 +73,6 @@ export class GetRouteSessionUseCase {
       instructions: session.instructions,
       currentRevision: session.currentRevision,
       status: session.status,
-    });
-
-    return session;
+    }, tenantId);
   }
 }

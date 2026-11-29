@@ -2,12 +2,14 @@ import {
   IRouteSessionRepository,
 } from "../../domain/interfaces/route-session-repository.interface";
 import { IEventBus, Logger } from "../../domain/interfaces";
-import { RouteReplanned, RouteProviderChanged } from "../../domain/events";
+import { RouteReplanned } from "../../domain/events";
 import { RouteSession, RouteRevision, ReplanReason } from "../../domain/entities/route-session.entity";
+import { RoutingError } from "../../domain/errors/routing.errors";
 import { SessionCache } from "../../infrastructure/cache/session.cache";
 import { PlanRouteUseCase } from "./plan-route.use-case";
 
 export interface ReplanRouteSessionCommand {
+  tenantId?: string;
   sessionId: string;
   origin?: { lat: number; lng: number };
   destination?: { lat: number; lng: number };
@@ -29,30 +31,25 @@ export class ReplanRouteSessionUseCase {
     session: RouteSession;
     revision: RouteRevision;
   }> {
-    const session = await this.sessionRepo.findSessionById(command.sessionId);
-    if (!session) throw new Error("Route session not found");
-
-    if (session.status === "completed" || session.status === "cancelled") {
-      throw new Error(`Cannot replan a ${session.status} route session`);
+    const tenantId = command.tenantId || "default";
+    const session = await this.sessionRepo.findSessionById(command.sessionId, tenantId);
+    if (!session) {
+      throw new RoutingError("NOT_FOUND", "Route session not found", 404);
+    }
+    if (!session.isActive) {
+      throw new RoutingError(
+        "CONFLICT",
+        `Cannot replan a ${session.status} route session`,
+        409,
+        { sessionId: session.id, status: session.status },
+      );
     }
 
     const origin = command.origin || { lat: session.origin.latitude, lng: session.origin.longitude };
     const destination = command.destination || { lat: session.destination.latitude, lng: session.destination.longitude };
     const profile = command.profile || session.profile;
-    const oldProvider = session.provider;
+    const expectedVersion = session.currentRevision;
 
-    // Rate-limit identical rapid replans within 2 seconds
-    const lastRev = session.revisions && session.revisions.length > 0
-      ? session.revisions[session.revisions.length - 1]
-      : null;
-    if (lastRev && (Date.now() - new Date(lastRev.createdAt).getTime()) < 2000) {
-      this.logger.info("Ignoring duplicate rapid replan request within debounce window", {
-        sessionId: command.sessionId,
-      });
-      return { session, revision: lastRev };
-    }
-
-    const newVersion = session.currentRevision + 1;
     const start = Date.now();
     const result = await this.planRoute.execute({
       origin,
@@ -61,15 +58,17 @@ export class ReplanRouteSessionUseCase {
       profile,
       alternatives: 0,
       steps: true,
+      tenantId,
+      sessionId: command.sessionId,
+      deliveryId: session.deliveryId,
     });
     const processingTimeMs = Date.now() - start;
 
     if (!result.routes.length) {
-      throw new Error("No route found for replan");
+      throw new RoutingError("NO_ROUTE", "No route found for replan", 404);
     }
 
     const route = result.routes[0];
-
     const instructions = (route.steps || []).map((s: any) => ({
       instruction: s.instruction,
       distance: s.distance?.value ?? s.distance,
@@ -78,10 +77,14 @@ export class ReplanRouteSessionUseCase {
       modifier: s.modifier,
     }));
 
-    const revision = await this.sessionRepo.createRevision({
+    // The repository claims the expected version and status atomically. A
+    // concurrent replan or close makes this return null instead of silently
+    // appending a duplicate revision or moving currentRevision backwards.
+    const revision = await this.sessionRepo.appendRevisionChecked({
+      tenantId,
       sessionId: command.sessionId,
-      version: newVersion,
-      previousRevisionId: session.revisions.find((r) => r.version === newVersion - 1)?.id ?? null,
+      version: expectedVersion + 1,
+      previousRevisionId: session.latestRevision?.id ?? null,
       provider: route.provider,
       profile,
       geometry: route.geometry,
@@ -91,23 +94,34 @@ export class ReplanRouteSessionUseCase {
       reason: command.reason,
       processingTimeMs,
       cacheHit: result.cached,
-    });
+    }, expectedVersion, session.status);
 
-    await this.sessionRepo.bumpRevision(command.sessionId, newVersion);
-    await this.sessionCache.invalidate(command.sessionId);
+    if (!revision) {
+      throw new RoutingError(
+        "CONFLICT",
+        "Cannot replan: route session changed while planning",
+        409,
+        { sessionId: command.sessionId, expectedVersion },
+      );
+    }
 
-    if (route.provider !== oldProvider) {
-      await this.eventBus.publish(new RouteProviderChanged(
-        command.sessionId, session.deliveryId, oldProvider, route.provider, command.reason,
-      ));
+    try {
+      await this.sessionCache.invalidate(command.sessionId, tenantId, session.deliveryId);
+    } catch (err) {
+      this.logger.warn("Failed to invalidate route session cache after replan", {
+        sessionId: command.sessionId,
+        error: (err as Error).message,
+      });
     }
 
     await this.eventBus.publish(new RouteReplanned(
-      command.sessionId, session.deliveryId, newVersion, command.reason, route.provider, processingTimeMs,
+      command.sessionId, session.deliveryId, revision.version, command.reason, route.provider, processingTimeMs,
     ));
 
-    const updated = await this.sessionRepo.findSessionById(command.sessionId);
-    if (!updated) throw new Error("Failed to load updated session");
+    const updated = await this.sessionRepo.findSessionById(command.sessionId, tenantId);
+    if (!updated) {
+      throw new RoutingError("NOT_FOUND", "Failed to load updated route session", 404);
+    }
 
     return { session: updated, revision };
   }

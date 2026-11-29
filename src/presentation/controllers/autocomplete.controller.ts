@@ -3,6 +3,7 @@ import { SearchPlacesUseCase } from "../../application/use-cases";
 import { AutocompleteQuerySchema, AutocompleteResponseDto } from "../dto";
 import { errorResponse } from "../dto";
 import { SearchResult } from "../../domain/entities";
+import { Coordinates } from "../../domain/value-objects";
 import { EthiopianTranslator } from "../../domain/services/localization/ethiopian-translator";
 
 // ── Presentation Mapper ─────────────────────────────────────────
@@ -51,16 +52,23 @@ export class AutocompleteController {
     try {
       const parsed = AutocompleteQuerySchema.parse(req.query);
       const start = Date.now();
-      const lang = EthiopianTranslator.resolveLanguage(req);
+      const lang = parsed.lang || EthiopianTranslator.resolveLanguage(req);
 
+      const authUserId = (req as any).userId as string | undefined;
+      const authRole = (req as any).apiKey?.role as string | undefined;
+      const trustedService = authRole === "service" || authRole === "admin";
       const result = await this.searchPlaces.execute({
         query: parsed.q,
         limit: parsed.limit,
         lat: parsed.lat,
         lng: parsed.lng,
+        bbox: parsed.bbox,
         city: parsed.city,
         categories: parsed.categories,
-        userId: parsed.userId,
+        type: parsed.type,
+        language: lang,
+        tenantId: (req as any).tenantId || "default",
+        userId: authUserId || (trustedService ? parsed.userId : undefined),
       });
 
       const response: AutocompleteResponseDto = {
@@ -68,8 +76,15 @@ export class AutocompleteController {
         data: {
           places: result.places.map((r) => {
             const { badge, icon } = mapBadge(r, lang);
-            const localizedName = lang === "am" ? EthiopianTranslator.translatePlaceName(r.title, "am") : r.title;
-            const localizedCity = lang === "am" ? EthiopianTranslator.translateCity(r.city, "am") : r.city;
+            const sourceName = r.matchedName || r.title;
+            const localizedName = lang === "am" ? EthiopianTranslator.translatePlaceName(sourceName, "am") : sourceName;
+            const localizedCity = r.city
+              ? (lang === "am" ? EthiopianTranslator.translateCity(r.city, "am") : r.city)
+              : undefined;
+            const distanceMeters =
+              parsed.lat !== undefined && parsed.lng !== undefined
+                ? Math.round(new Coordinates(parsed.lat, parsed.lng).distanceTo(new Coordinates(r.latitude, r.longitude)))
+                : undefined;
             return {
               id: r.placeId || r.id,
               name: localizedName,
@@ -79,7 +94,11 @@ export class AutocompleteController {
               city: localizedCity,
               source: r.source,
               confidence: r.score,
-              recommendedName: localizedName,
+              recommendedName: sourceName,
+              matchedName: sourceName,
+              language: r.language,
+              verified: r.verified,
+              distance: distanceMeters !== undefined ? { value: distanceMeters, unit: "m" } : undefined,
               locationType: r.locationType,
               locationTypeOptions: r.locationTypeOptions,
               extraFields: r.extraFields,
@@ -94,6 +113,10 @@ export class AutocompleteController {
           total: result.total,
           sources: result.sources,
           cached: result.cached,
+          degraded: result.degraded,
+          degradedSources: result.degradedSources,
+          filters: result.filters,
+          language: lang,
           processingTime: Date.now() - start,
         },
       };

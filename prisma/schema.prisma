@@ -10,6 +10,9 @@ datasource db {
 
 enum PlaceSource {
   OPEN_STREET_MAP
+  OVERTURE
+  WIKIDATA
+  ETHIOPIAN_OFFICIAL_DATA
   PHOTON
   NOMINATIM
   GOOGLE_PLACES
@@ -75,12 +78,28 @@ model Location {
   id              String       @id @default(cuid())
   name            String
   normalizedName  String
+  primaryLanguage String?
   latitude        Float
   longitude       Float
   locationType    LocationType?
   category        String?
   subcategory     String?
+  countryCode     String       @default("ET")
+  population      Int?
+  elevationMeters Float?
+  adminLevel      String?
+  sourceAdminClassification String?
+  isActive        Boolean      @default(true)
   verified        Boolean      @default(false)
+  verifiedAt      DateTime?
+  verifiedBy      String?
+  verificationSource String?
+  importBatchId   String?
+  sourceDataset   String?
+  sourceDatasetVersion String?
+  licenseRef      String?
+  attribution     String?
+  lastUpdatedAt   DateTime?
 
   // Address (denormalized for fast reads, normalized in LocationGeometry)
   formattedAddress String?
@@ -105,6 +124,7 @@ model Location {
   recommendations  LocationRecommendation[]
   searchHistory    LocationSearchHistory[]
   savedPlaces      SavedPlace[]
+  places           Place[]
 
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
@@ -114,6 +134,10 @@ model Location {
   @@index([city, subcity])
   @@index([locationType])
   @@index([category])
+  @@index([isActive, verified])
+  @@index([adminLevel])
+  @@index([importBatchId])
+  @@index([sourceDataset, sourceDatasetVersion])
 }
 
 // ─── Provider Records ────────────────────────────────────────────────
@@ -125,12 +149,21 @@ model LocationProviderRecord {
   source          PlaceSource  @default(PACKMAN)
   providerPlaceId String?
   providerName    String?
+  originalName    String?
+  importBatchId   String?
+  datasetVersion  String?
+  sourceUrl       String?
+  licenseRef      String?
+  attribution     String?
   providerMetadata Json?
   importedAt      DateTime     @default(now())
+  lastUpdatedAt   DateTime?
 
   @@index([locationId])
   @@index([source])
   @@index([providerPlaceId])
+  @@index([importBatchId])
+  @@unique([source, providerPlaceId], map: "LocationProviderRecord_source_providerPlaceId_key")
 }
 
 // ─── Aliases ─────────────────────────────────────────────────────────
@@ -140,13 +173,20 @@ model LocationAlias {
   locationId      String
   location        Location @relation(fields: [locationId], references: [id], onDelete: Cascade)
   alias           String
+  normalizedAlias String   @default("")
   language        String?
+  nameType        String   @default("alias")
   isPreferred     Boolean  @default(false)
   source          String?
+  sourceReference String?
+  verified        Boolean  @default(false)
+  verifiedAt      DateTime?
   createdAt       DateTime @default(now())
 
   @@index([locationId])
   @@index([alias])
+  @@index([normalizedAlias])
+  @@index([language, nameType])
 }
 
 // ─── Geometry ────────────────────────────────────────────────────────
@@ -159,9 +199,14 @@ model LocationGeometry {
   coordinates     Json
   precision       Float?
   source          String?
+  importBatchId   String?
+  datasetVersion  String?
+  licenseRef      String?
+  attribution     String?
   createdAt       DateTime @default(now())
 
   @@index([locationId])
+  @@index([importBatchId])
 }
 
 // ─── Hierarchy ───────────────────────────────────────────────────────
@@ -174,9 +219,17 @@ model LocationHierarchy {
   parent          Location @relation("LocationParent", fields: [parentId], references: [id])
   relationType    String   @default("contains")
   depth           Int      @default(0)
+  levelType       String?
+  sourceClassification String?
+  confidence      Float?
+  isAuthoritative Boolean  @default(false)
+  validFrom       DateTime?
+  validTo         DateTime?
 
   @@index([locationId])
   @@index([parentId])
+  @@index([levelType])
+  @@unique([locationId, parentId, relationType], map: "LocationHierarchy_edge_key")
 }
 
 // ─── Access Info ─────────────────────────────────────────────────────
@@ -199,6 +252,7 @@ model LocationAccess {
 
 model LocationEnrichment {
   id              String   @id @default(cuid())
+  tenantId        String   @default("default")
   locationId      String?
   location        Location? @relation(fields: [locationId], references: [id])
   userId          String?
@@ -217,15 +271,17 @@ model LocationEnrichment {
   @@index([coordHash])
   @@index([userId])
   @@index([locationId])
+  @@index([tenantId, coordHash])
 }
 
 // ─── Confidence ──────────────────────────────────────────────────────
 
 model LocationConfidence {
   id                    String          @id @default(cuid())
+  tenantId              String          @default("default")
   locationId            String?       @unique
   location              Location?       @relation(fields: [locationId], references: [id])
-  coordHash             String          @unique
+  coordHash             String
   successfulDeliveries  Int             @default(0)
   failedDeliveries      Int             @default(0)
   driverCorrections     Int             @default(0)
@@ -236,22 +292,46 @@ model LocationConfidence {
   editCount             Int             @default(0)
   confidenceScore       Float           @default(0)
   confidenceLevel       ConfidenceLevel @default(VERY_LOW)
+  confidenceReason      String          @default("INITIAL")
   lastSuccessfulDelivery DateTime?
   lastConfirmedAt       DateTime?
+  lastEventAt           DateTime?
   lastUpdatedAt         DateTime        @updatedAt
   createdAt             DateTime        @default(now())
 
   @@index([coordHash])
   @@index([locationId])
+  @@unique([tenantId, coordHash])
+}
+
+model ProcessedDeliveryEvent {
+  id          String    @id @default(cuid())
+  tenantId    String    @default("default")
+  eventId     String
+  type        String
+  deliveryId  String
+  coordHash   String
+  locationId  String?
+  placeId     String?
+  occurredAt  DateTime
+  processedAt DateTime  @default(now())
+  status      String    @default("PENDING")
+  attempts    Int       @default(1)
+
+  @@unique([tenantId, eventId])
+  @@index([coordHash])
+  @@index([deliveryId])
+  @@index([processedAt])
 }
 
 // ─── Recommendation Cache ────────────────────────────────────────────
 
 model LocationRecommendation {
   id                  String   @id @default(cuid())
+  tenantId            String   @default("default")
   locationId          String?
   location            Location? @relation(fields: [locationId], references: [id])
-  coordHash           String   @unique
+  coordHash           String
   latitude            Float
   longitude           Float
   recommendedName     String
@@ -267,12 +347,14 @@ model LocationRecommendation {
 
   @@index([coordHash])
   @@index([locationId])
+  @@unique([tenantId, coordHash])
 }
 
 // ─── Search History ──────────────────────────────────────────────────
 
 model LocationSearchHistory {
   id              String   @id @default(cuid())
+  tenantId        String   @default("default")
   locationId      String?
   location        Location? @relation(fields: [locationId], references: [id])
   query           String
@@ -288,12 +370,14 @@ model LocationSearchHistory {
   @@index([normalizedQuery])
   @@index([locationId])
   @@index([createdAt])
+  @@index([tenantId])
 }
 
 // ─── Saved Places ────────────────────────────────────────────────────
 
 model SavedPlace {
   id              String      @id @default(cuid())
+  tenantId        String      @default("default")
   userId          String
   locationId      String?
   location        Location?   @relation(fields: [locationId], references: [id])
@@ -312,11 +396,14 @@ model SavedPlace {
 
   @@index([userId])
   @@index([userId, deletedAt])
+  @@index([tenantId, userId, deletedAt])
   @@index([locationId])
 }
 
 // ─── Legacy Models (kept for backward compat) ────────────────────────
 
+// Search text/tsvector expression indexes are created in the Phase 6
+// migration because Prisma cannot model functional indexes in this schema.
 model Place {
   id              String       @id @default(cuid())
   officialName    String?
@@ -358,6 +445,8 @@ model Place {
   lastEditedAt             DateTime?
   sourceProvider           String?
   metadata        Json?
+  locationId      String?
+  location        Location? @relation(fields: [locationId], references: [id], onDelete: SetNull)
   searchHistory   SearchHistory[] @relation("PlaceSearchHistory")
   confirmations   PlaceConfirmation[]
   createdAt       DateTime     @default(now())
@@ -370,14 +459,17 @@ model Place {
   @@index([verified, popularity])
   @@index([searchCount])
   @@index([latitude, longitude])
+  @@index([category, latitude, longitude])
   @@index([locationType])
   @@index([confidence])
   @@index([recommendationConfidence])
+  @@index([locationId])
 }
 
 model RecommendCache {
   id                  String   @id @default(cuid())
-  coordHash           String   @unique
+  tenantId            String   @default("default")
+  coordHash           String
   latitude            Float
   longitude           Float
   recommendedName     String
@@ -393,10 +485,12 @@ model RecommendCache {
   updatedAt           DateTime @updatedAt
 
   @@index([coordHash])
+  @@unique([tenantId, coordHash])
 }
 
 model PlaceConfirmation {
   id              String   @id @default(cuid())
+  tenantId        String   @default("default")
   placeId         String?
   place           Place?   @relation(fields: [placeId], references: [id])
   coordHash       String?
@@ -411,10 +505,12 @@ model PlaceConfirmation {
   @@index([placeId])
   @@index([coordHash])
   @@index([userId])
+  @@index([tenantId, coordHash])
 }
 
 model SearchHistory {
   id              String       @id @default(cuid())
+  tenantId        String       @default("default")
   query           String
   normalizedQuery String
   selectedPlaceId String?
@@ -430,12 +526,14 @@ model SearchHistory {
   @@index([normalizedQuery])
   @@index([selectedPlaceId])
   @@index([createdAt])
+  @@index([tenantId, normalizedQuery])
 }
 
 // ─── Unchanged Legacy Models ─────────────────────────────────────────
 
 model RouteHistory {
   id              String       @id @default(cuid())
+  tenantId        String       @default("default")
   originLat       Float
   originLng       Float
   destLat         Float
@@ -454,6 +552,7 @@ model RouteHistory {
   @@index([requestHash])
   @@index([profile])
   @@index([createdAt])
+  @@index([tenantId, requestHash])
 }
 
 model ProviderHealth {
@@ -581,7 +680,8 @@ model ScraperAudit {
 
 model RouteSession {
   id              String          @id @default(cuid())
-  deliveryId      String          @unique
+  tenantId        String          @default("default")
+  deliveryId      String
   provider        String
   profile         String
   originLat       Float
@@ -601,11 +701,14 @@ model RouteSession {
   revisions       RouteRevision[]
 
   @@index([deliveryId])
+  @@index([tenantId, deliveryId])
   @@index([routeHash])
+  @@unique([tenantId, deliveryId])
 }
 
 model RouteRevision {
   id              String   @id @default(cuid())
+  tenantId        String   @default("default")
   sessionId       String
   version         Int
   previousRevisionId String? @map("previous_revision_id")
@@ -627,4 +730,100 @@ model RouteRevision {
   @@unique([sessionId, version])
   @@index([sessionId])
   @@index([previousRevisionId])
+}
+
+// ─── API Keys & Audit ────────────────────────────────────────────────
+
+model ApiKey {
+  id              String      @id @default(cuid())
+  tenantId        String
+  name            String
+  keyPrefix       String      @unique
+  keyHash         String
+  role            String      @default("service")
+  permissions     String[]
+  rateLimit       Int         @default(600)
+  allowedOrigins  String[]
+  isActive        Boolean     @default(true)
+  expiresAt       DateTime?
+  revokedAt       DateTime?
+  lastUsedAt      DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  usages          ApiKeyUsage[]
+  audits          ApiKeyAudit[]
+
+  @@index([tenantId])
+  @@index([tenantId, isActive])
+}
+
+model ApiKeyUsage {
+  id          String      @id @default(cuid())
+  apiKeyId    String
+  tenantId    String
+  method      String
+  path        String
+  statusCode  Int?
+  createdAt   DateTime    @default(now())
+
+  apiKey      ApiKey      @relation(fields: [apiKeyId], references: [id], onDelete: Cascade)
+
+  @@index([apiKeyId, createdAt])
+  @@index([tenantId, createdAt])
+}
+
+model ApiKeyAudit {
+  id          String      @id @default(cuid())
+  tenantId    String
+  apiKeyId    String?
+  action      String
+  actor       String
+  details     Json?
+  createdAt   DateTime    @default(now())
+
+  apiKey      ApiKey?     @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([apiKeyId, createdAt])
+}
+
+// ─── Gazetteer Reconciliation Ledger ────────────────────────────────
+
+/// Append-only, reversible link ledger. Source records are never mutated.
+model GazetteerReconciliationLink {
+  id                 String   @id
+  batchId            String
+  matchId            String   @unique
+  inputName          String
+  existingRecordId   String
+  incomingRecordId   String
+  decision           String
+  score              Float
+  evidence           Json
+  competingRecordIds Json
+  reversal           Json
+  appliedAt          DateTime @default(now())
+
+  @@index([batchId])
+  @@index([existingRecordId, incomingRecordId])
+}
+
+/// Persisted operator-review queue. Entries remain pending until reviewed.
+model GazetteerReconciliationReview {
+  id                 String   @id
+  batchId            String
+  matchId            String   @unique
+  inputName          String
+  existingRecordId   String
+  incomingRecordId   String
+  score              Float
+  evidence           Json
+  competingRecordIds Json
+  reversal           Json
+  status             String   @default("pending")
+  createdAt          DateTime @default(now())
+
+  @@index([batchId])
+  @@index([status])
 }

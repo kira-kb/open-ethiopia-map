@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { ReverseGeocodeUseCase } from "../../application/use-cases";
 import { ReverseGeocodeQuerySchema, ReverseGeocodeResponseDto } from "../dto";
 import { errorResponse } from "../dto";
+import { Coordinates } from "../../domain/value-objects";
 import { EthiopianTranslator } from "../../domain/services/localization/ethiopian-translator";
 
 export class ReverseGeocodeController {
@@ -24,23 +25,16 @@ export class ReverseGeocodeController {
       const subcity = lang === "am"
         ? EthiopianTranslator.translateSubcity(result.address.subcity, "am")
         : result.address.subcity;
-      const city = lang === "am"
-        ? EthiopianTranslator.translateCity(result.address.city, "am")
-        : result.address.city;
-      const region = lang === "am"
-        ? EthiopianTranslator.translateCity(result.address.region, "am")
-        : result.address.region;
+      // Missing source evidence stays missing; display translation never invents a city or level.
+      const city = result.address.city
+        ? (lang === "am" ? EthiopianTranslator.translateCity(result.address.city, "am") : result.address.city)
+        : undefined;
+      const region = result.address.region;
       const country = lang === "am" ? "ኢትዮጵያ" : (result.address.country || "Ethiopia");
 
-      const formatted = lang === "am"
-        ? EthiopianTranslator.formatAddress({
-            street,
-            building: result.address.building,
-            subcity,
-            city,
-            country,
-          }, "am")
-        : (result.address.formatted || `${street ? street + ", " : ""}${subcity ? subcity + ", " : ""}${city || "Addis Ababa"}`);
+      const formatted = result.address.formatted && lang === "en"
+        ? result.address.formatted
+        : [result.address.building, street, subcity, city, region, country].filter(Boolean).join(", ");
 
       const response: ReverseGeocodeResponseDto = {
         success: true,
@@ -58,8 +52,17 @@ export class ReverseGeocodeController {
           nearbyPlaces: result.nearbyPlaces?.map((p) => ({
             id: p.id || undefined,
             name: lang === "am" ? EthiopianTranslator.translatePlaceName(p.name, "am") : p.name,
+            distance: {
+              value: Math.round(
+                new Coordinates(parsed.lat, parsed.lng).distanceTo(new Coordinates(p.latitude, p.longitude)),
+              ),
+              unit: "m",
+            },
           })),
+          adminLevels: result.adminLevels,
+          hierarchy: result.hierarchy,
           source: result.source,
+          degraded: result.degraded,
         },
       };
 

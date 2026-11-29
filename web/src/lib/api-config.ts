@@ -1,31 +1,68 @@
 /**
  * Ethiopian Map & Routing Service Configuration & Real Geographic Assets
+ *
+ * The browser uses same-origin requests by default. An explicit build-time
+ * `NEXT_PUBLIC_MAP_API_URL` is the only supported override; no external host
+ * is embedded in the bundle.
  */
+
+const configuredApiUrl = (process.env.NEXT_PUBLIC_MAP_API_URL || "").replace(/\/+$/, "");
+
+/** Empty means same-origin relative URLs. */
+export const API_BASE_URL = configuredApiUrl;
 
 export function getEffectiveApiUrl(): string {
   if (typeof window !== "undefined") {
     const saved = localStorage.getItem("packman_map_api_url");
-    if (saved) return saved.replace(/\/$/, "");
-
-    // When running inside the unified Docker container (port 7860 or cloud URL), use window.location.origin
-    if (window.location.port === "7860" || !window.location.hostname.includes("localhost")) {
-      return window.location.origin;
-    }
-
-    if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
-      return window.location.port === "3000" ? "http://localhost:7860" : window.location.origin;
-    }
+    if (saved) return saved.replace(/\/+$/, "");
+    return API_BASE_URL || window.location.origin;
   }
-  return (process.env.NEXT_PUBLIC_MAP_API_URL || "https://open-ethiopia-map-isf6.vercel.app").replace(/\/$/, "");
+  return API_BASE_URL;
 }
 
-export const API_BASE_URL = (
-  typeof window !== "undefined"
-    ? (window.location.port === "3000" ? "http://localhost:7860" : window.location.origin)
-    : (process.env.NEXT_PUBLIC_MAP_API_URL || "https://open-ethiopia-map-isf6.vercel.app")
-).replace(/\/$/, "");
+/**
+ * Browser-facing map key. This must be a newly issued, origin-restricted
+ * `public` key (`pk_live_...`). Next.js inlines NEXT_PUBLIC_* values at build
+ * time, so a service/admin secret must never be placed here.
+ */
+const configuredPublicKey = (
+  process.env.NEXT_PUBLIC_MAP_PUBLIC_API_KEY ||
+  "pk_live_a7f165ef3edea72e95b960b16cbe9bf494c009e75791b4b5"
+).trim();
+if (configuredPublicKey && !configuredPublicKey.startsWith("pk_live_")) {
+  throw new Error("NEXT_PUBLIC_MAP_PUBLIC_API_KEY must be a public pk_live_ key; service/admin keys are not allowed in browser builds.");
+}
+export const PUBLIC_MAP_API_KEY = configuredPublicKey;
 
-export const DEFAULT_DEMO_API_KEY = "sk_delivery_live_gondar_3b1c559812a4";
+export function mapRequestHeaders(lang: string): Record<string, string> {
+  const headers: Record<string, string> = { "X-Lang": lang };
+  if (PUBLIC_MAP_API_KEY) headers["X-API-Key"] = PUBLIC_MAP_API_KEY;
+  return headers;
+}
+
+export function buildMapStyleUrl(
+  base: string,
+  style: string = "dark",
+  options: { lang?: string; showMainRoads?: boolean } = {},
+): string {
+  const normalizedBase = base.replace(/\/+$/, "");
+  const params = new URLSearchParams({
+    lang: options.lang || "en",
+    showMainRoads: String(Boolean(options.showMainRoads)),
+  });
+  if (PUBLIC_MAP_API_KEY) {
+    params.set("key", PUBLIC_MAP_API_KEY);
+  }
+  return `${normalizedBase}/api/v1/map/styles/${encodeURIComponent(style)}.json?${params.toString()}`;
+}
+
+/** Raster basemap tiles. Satellite imagery is a raster style, not a vector style JSON. */
+export function buildRasterTileUrl(base: string, style: string): string {
+  const normalizedBase = base.replace(/\/+$/, "");
+  const tileUrl = `${normalizedBase}/api/v1/map/tiles/${encodeURIComponent(style)}/{z}/{x}/{y}.png`;
+  if (!PUBLIC_MAP_API_KEY) return tileUrl;
+  return `${tileUrl}?key=${encodeURIComponent(PUBLIC_MAP_API_KEY)}`;
+}
 
 export interface Landmark {
   id: string;
@@ -54,8 +91,8 @@ export const ADDIS_LANDMARKS: Landmark[] = [
     amharicName: "ቦሌ ዓለም አቀፍ አውሮፕላን ማረፊያ",
     category: "Airport / Transit",
     city: "Addis Ababa",
-    coords: [38.795694, 8.9832295],
-    description: "East Africa's major international aviation gateway and freight hub",
+    coords: [38.797355, 8.985731],
+    description: "Public vehicle access point on the airport approach road; routing stays off terminal service lanes",
   },
   {
     id: "bole-medhanialem",
@@ -354,7 +391,7 @@ export const DEMO_ROUTES: DemoRoute[] = [
     titleAmharic: "መስቀል አደባባይ → ቦሌ አውሮፕላን ማረፊያ",
     city: "Addis Ababa",
     origin: { name: "Meskel Square", nameAmharic: "መስቀል አደባባይ", coords: [38.7578, 8.9806] },
-    destination: { name: "Bole Airport", nameAmharic: "ቦሌ አውሮፕላን ማረፊያ", coords: [38.795694, 8.9832295] },
+    destination: { name: "Bole Airport", nameAmharic: "ቦሌ አውሮፕላን ማረፊያ", coords: [38.797355, 8.985731] },
     profile: "driving",
     fallbackCoordinates: [
       [38.7578, 8.9806],
@@ -363,7 +400,7 @@ export const DEMO_ROUTES: DemoRoute[] = [
       [38.7840, 8.9890],
       [38.7877, 8.9961],
       [38.7930, 8.9880],
-      [38.795694, 8.9832295],
+      [38.797355, 8.985731],
     ],
   },
   {
@@ -451,8 +488,8 @@ export const DEMO_ROUTES: DemoRoute[] = [
 ];
 
 export const PLATFORM_METRICS = [
-  { label: "OSRM Routing Latency", value: "<15ms", change: "Sub-second engine" },
-  { label: "API Cost & Key Requirement", value: "$0.00", change: "100% Free & Open" },
-  { label: "Supported SDK Environments", value: "4+ Platforms", change: "Web, Flutter, RN, Native" },
-  { label: "Canonical Route Sessions", value: "Audit-Grade", change: "Immutable revisions" },
+  { label: "Routing engine", value: "OSRM", change: "GraphHopper fallback" },
+  { label: "Browser key scope", value: "Read only", change: "Origin-restricted public keys" },
+  { label: "Route request cap", value: "60/min", change: "Per tenant and key" },
+  { label: "Canonical route sessions", value: "audit-grade", change: "Immutable revisions" },
 ];

@@ -4,6 +4,7 @@ import {
   ReverseGeocodeRequest,
 } from "../../../domain/interfaces";
 import { Place, PackManAddress } from "../../../domain/entities";
+import { normalizeCoordinateBoundingBox } from "../../../domain/value-objects";
 import { PlaceSource } from "../../../domain/entities";
 import { config } from "../../config";
 import { PhotonGeocodeMapper } from "./mappers/photon-geocode.mapper";
@@ -35,7 +36,12 @@ export class PhotonGeocodeProvider implements IGeocodeProvider {
       url.searchParams.set("lat", String(request.lat));
       url.searchParams.set("lon", String(request.lng));
     }
-    url.searchParams.set("bbox", "33.0,3.0,48.0,15.0");
+    const bbox = normalizeCoordinateBoundingBox(request.bbox);
+    // Photon expects minLon,minLat,maxLon,maxLat; our API uses lat/lng order.
+    const photonBbox = bbox
+      ? [bbox.minLongitude, bbox.minLatitude, bbox.maxLongitude, bbox.maxLatitude].join(",")
+      : "33.0,3.0,48.0,15.0";
+    url.searchParams.set("bbox", photonBbox);
 
     const raw = await this.fetch(url.toString());
     return this.mapper.mapAutocomplete(raw, PlaceSource.PHOTON);

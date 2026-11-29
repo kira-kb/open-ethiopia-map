@@ -1,0 +1,274 @@
+import crypto from "crypto";
+import { PrismaClient } from "../../../node_modules/.prisma/map-client";
+import { ApiKey, ApiKeyPermission, ApiKeyRole, ApiKeyProps } from "../../domain/entities/api-key.entity";
+import {
+  IApiKeyRepository,
+  CreateApiKeyDto,
+  UpdateApiKeyDto,
+  CreateApiKeyResult,
+  RotateApiKeyResult,
+  RecordUsageContext,
+} from "../../domain/interfaces/api-key-repository.interface";
+import { Logger } from "../../domain/interfaces";
+import { config } from "../config";
+import { getSharedPrismaClient } from "./prisma.factory";
+
+const DEFAULT_PERMISSIONS: Record<ApiKeyRole, ApiKeyPermission[]> = {
+  admin: ["*"],
+  service: [
+    "search:read",
+    "tiles:read",
+    "route:read",
+    "route:write",
+    "matrix:read",
+    "dispatch:write",
+    "session:read",
+    "session:write",
+    "telemetry:write",
+    "map:match",
+    "saved-places:read",
+    "saved-places:write",
+  ],
+  public: ["search:read", "tiles:read"],
+};
+
+function hashSecret(secret: string, salt: string): string {
+  return crypto.createHash("sha256").update(`${salt}:${secret}`).digest("hex");
+}
+
+function makeSecret(role: ApiKeyRole): string {
+  const prefix = role === "public" ? "pk_live_" : "sk_live_";
+  return `${prefix}${crypto.randomBytes(24).toString("hex")}`;
+}
+
+function secretPrefix(secret: string): string {
+  return secret.slice(0, 16);
+}
+
+function toIso(value: Date | null | undefined): string | null {
+  return value ? value.toISOString() : null;
+}
+
+export class PrismaApiKeyRepository implements IApiKeyRepository {
+  private readonly prisma: PrismaClient;
+
+  constructor(private readonly logger?: Logger, prisma?: PrismaClient) {
+    this.prisma = prisma ?? getSharedPrismaClient();
+  }
+
+  async findBySecret(secret: string): Promise<ApiKey | null> {
+    const keyPrefix = secretPrefix(secret);
+    const row = await this.prisma.apiKey.findUnique({ where: { keyPrefix } });
+    if (!row) return null;
+
+    const [salt, expectedHash] = row.keyHash.split(":");
+    if (!salt || !expectedHash) return null;
+    const actualHash = hashSecret(secret, salt);
+    const a = Buffer.from(actualHash);
+    const b = Buffer.from(expectedHash);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+    return this.toEntity(row);
+  }
+
+  async findByPrefix(keyPrefix: string): Promise<ApiKey | null> {
+    const row = await this.prisma.apiKey.findUnique({ where: { keyPrefix } });
+    return row ? this.toEntity(row) : null;
+  }
+
+  async findById(id: string): Promise<ApiKey | null> {
+    const row = await this.prisma.apiKey.findUnique({ where: { id } });
+    return row ? this.toEntity(row) : null;
+  }
+
+  async listAll(tenantId?: string): Promise<ApiKey[]> {
+    const rows = await this.prisma.apiKey.findMany({
+      where: tenantId ? { tenantId } : undefined,
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map((row) => this.toEntity(row));
+  }
+
+  async create(dto: CreateApiKeyDto): Promise<CreateApiKeyResult> {
+    const secret = makeSecret(dto.role);
+    const salt = crypto.randomBytes(16).toString("hex");
+    const keyHash = `${salt}:${hashSecret(secret, salt)}`;
+    const keyPrefix = secretPrefix(secret);
+
+    const row = await this.prisma.apiKey.create({
+      data: {
+        tenantId: dto.tenantId,
+        name: dto.name,
+        keyPrefix,
+        keyHash,
+        role: dto.role,
+        permissions: dto.permissions || DEFAULT_PERMISSIONS[dto.role],
+        rateLimit: dto.rateLimit ?? (dto.role === "public" ? 1200 : 600),
+        allowedOrigins: dto.allowedOrigins && dto.allowedOrigins.length > 0 ? dto.allowedOrigins : ["*"],
+        expiresAt: dto.expiresAt || null,
+      },
+    });
+
+    await this.audit({
+      tenantId: dto.tenantId,
+      apiKeyId: row.id,
+      action: "create",
+      actor: config.auth.adminTenantId,
+      details: { name: row.name, role: row.role },
+    });
+
+    return { key: this.toEntity(row), secret };
+  }
+
+  async update(id: string, dto: UpdateApiKeyDto, actor?: string): Promise<ApiKey | null> {
+    const existing = await this.prisma.apiKey.findUnique({ where: { id } });
+    if (!existing) return null;
+
+    const row = await this.prisma.apiKey.update({
+      where: { id },
+      data: {
+        ...(dto.name !== undefined && { name: dto.name }),
+        ...(dto.rateLimit !== undefined && { rateLimit: dto.rateLimit }),
+        ...(dto.allowedOrigins !== undefined && { allowedOrigins: dto.allowedOrigins }),
+        ...(dto.permissions !== undefined && { permissions: dto.permissions }),
+        ...(dto.expiresAt !== undefined && { expiresAt: dto.expiresAt }),
+        ...(dto.isActive !== undefined && { isActive: dto.isActive }),
+      },
+    });
+
+    await this.audit({
+      tenantId: row.tenantId,
+      apiKeyId: row.id,
+      action: "update",
+      actor: actor || config.auth.adminTenantId,
+      details: { fields: Object.keys(dto) },
+    });
+
+    return this.toEntity(row);
+  }
+
+  async revoke(id: string, actor?: string): Promise<boolean> {
+    const existing = await this.prisma.apiKey.findUnique({ where: { id } });
+    if (!existing) return false;
+
+    await this.prisma.apiKey.update({
+      where: { id },
+      data: { isActive: false, revokedAt: new Date() },
+    });
+    await this.audit({
+      tenantId: existing.tenantId,
+      apiKeyId: existing.id,
+      action: "revoke",
+      actor: actor || config.auth.adminTenantId,
+    });
+    return true;
+  }
+
+  async rotate(id: string, actor?: string): Promise<RotateApiKeyResult | null> {
+    const existing = await this.prisma.apiKey.findUnique({ where: { id } });
+    if (!existing) return null;
+    if (existing.revokedAt) return null;
+
+    const secret = makeSecret(existing.role as ApiKeyRole);
+    const salt = crypto.randomBytes(16).toString("hex");
+    const keyHash = `${salt}:${hashSecret(secret, salt)}`;
+    const keyPrefix = secretPrefix(secret);
+
+    const row = await this.prisma.apiKey.update({
+      where: { id },
+      data: {
+        keyPrefix,
+        keyHash,
+        isActive: true,
+        revokedAt: null,
+      },
+    });
+
+    await this.audit({
+      tenantId: row.tenantId,
+      apiKeyId: row.id,
+      action: "rotate",
+      actor: actor || config.auth.adminTenantId,
+    });
+
+    return { key: this.toEntity(row), secret };
+  }
+
+  async recordUsage(id: string, context: RecordUsageContext): Promise<void> {
+    const row = await this.prisma.apiKey.update({
+      where: { id },
+      data: {
+        lastUsedAt: new Date(),
+        usages: {
+          create: {
+            tenantId: context.tenantId || "default",
+            method: context.method,
+            path: context.path,
+            statusCode: context.statusCode ?? null,
+          },
+        },
+      },
+    });
+    void row;
+  }
+
+  private async audit(input: {
+    tenantId: string;
+    apiKeyId?: string;
+    action: string;
+    actor: string;
+    details?: Record<string, unknown>;
+  }): Promise<void> {
+    try {
+      await this.prisma.apiKeyAudit.create({
+        data: {
+          tenantId: input.tenantId,
+          apiKeyId: input.apiKeyId || null,
+          action: input.action,
+          actor: input.actor,
+          ...(input.details ? { details: JSON.stringify(input.details) } : {}),
+        },
+      });
+    } catch (err) {
+      this.logger?.error("Failed to write API key audit record", {
+        action: input.action,
+        error: (err as Error).message,
+      });
+    }
+  }
+
+  private toEntity(row: {
+    id: string;
+    tenantId: string;
+    name: string;
+    keyPrefix: string;
+    keyHash: string;
+    role: string;
+    permissions: string[];
+    rateLimit: number;
+    allowedOrigins: string[];
+    isActive: boolean;
+    expiresAt: Date | null;
+    revokedAt: Date | null;
+    createdAt: Date;
+    lastUsedAt: Date | null;
+  }): ApiKey {
+    const props: ApiKeyProps = {
+      id: row.id,
+      tenantId: row.tenantId,
+      name: row.name,
+      keyPrefix: row.keyPrefix,
+      keyHash: row.keyHash,
+      role: row.role as ApiKeyRole,
+      permissions: row.permissions as ApiKeyPermission[],
+      rateLimit: row.rateLimit,
+      allowedOrigins: row.allowedOrigins,
+      isActive: row.isActive,
+      expiresAt: toIso(row.expiresAt),
+      revokedAt: toIso(row.revokedAt),
+      createdAt: row.createdAt.toISOString(),
+      lastUsedAt: toIso(row.lastUsedAt),
+    };
+    return new ApiKey(props);
+  }
+}

@@ -17,6 +17,8 @@ import { MapMatchController } from "./controllers/map-match.controller";
 import { AdminPortalController } from "./controllers/admin-portal.controller";
 import { MatrixController } from "./controllers/matrix.controller";
 import { DispatchController } from "./controllers/dispatch.controller";
+import { PlaceDetailsController } from "./controllers/place-details.controller";
+import { GazetteerReportController } from "./controllers/gazetteer-report.controller";
 
 export function createRouter(
   routeController: RouteController,
@@ -37,6 +39,10 @@ export function createRouter(
   adminPortalController?: AdminPortalController,
   apiKeyAuthMiddleware?: RequestHandler,
   adminAuthMiddleware?: RequestHandler,
+  requestRateLimiter?: RequestHandler,
+  adminGuard?: RequestHandler,
+  placeDetailsController?: PlaceDetailsController,
+  gazetteerReportController?: GazetteerReportController,
 ): Router {
   const router = Router();
 
@@ -113,6 +119,13 @@ export function createRouter(
   });
 
   router.get("/health", healthController.check.bind(healthController));
+  // Older test/embedding callers may supply a legacy controller with only check().
+  if (typeof healthController.live === "function") {
+    router.get("/health/live", healthController.live.bind(healthController));
+  }
+  if (typeof healthController.ready === "function") {
+    router.get("/health/ready", healthController.ready.bind(healthController));
+  }
   router.get("/api/v1/map/health", healthController.check.bind(healthController));
 
   // ── Admin Web Portal & Management APIs ────────────────────────
@@ -141,17 +154,48 @@ export function createRouter(
     router.post("/api/v1/admin/api-keys", ...adminGuard, adminPortalController.createKey.bind(adminPortalController));
     router.put("/api/v1/admin/api-keys/:id", ...adminGuard, adminPortalController.updateKey.bind(adminPortalController));
     router.delete("/api/v1/admin/api-keys/:id", ...adminGuard, adminPortalController.deleteKey.bind(adminPortalController));
+    router.post("/api/v1/admin/api-keys/:id/rotate", ...adminGuard, adminPortalController.rotateKey.bind(adminPortalController));
+  }
+
+  // Read-only dry-run artifact projections. Admin session is mandatory;
+  // these routes are never reachable through a map API key.
+  if (gazetteerReportController && adminAuthMiddleware) {
+    router.get(
+      "/api/v1/admin/gazetteer/imports/:datasetId/:version",
+      adminAuthMiddleware,
+      gazetteerReportController.getImportSummary.bind(gazetteerReportController),
+    );
+    router.get(
+      "/api/v1/admin/gazetteer/reconciliation/review",
+      adminAuthMiddleware,
+      gazetteerReportController.getReconciliationReview.bind(gazetteerReportController),
+    );
   }
 
   // ── API Key Protected Spatial Endpoints ───────────────────────
   if (apiKeyAuthMiddleware) {
     router.use("/api/v1/map", apiKeyAuthMiddleware);
   }
+  if (requestRateLimiter) {
+    router.use("/api/v1/map", requestRateLimiter);
+  }
+  const poiMutationGuard: RequestHandler[] = adminGuard ? [adminGuard] : [];
 
   router.post("/api/v1/map/route", routeController.plan.bind(routeController));
   router.get("/api/v1/map/autocomplete", autocompleteController.search.bind(autocompleteController));
   router.get("/api/v1/map/reverse-geocode", reverseGeocodeController.lookup.bind(reverseGeocodeController));
   router.get("/api/v1/map/nearby", nearbyController.search.bind(nearbyController));
+
+  if (placeDetailsController) {
+    router.get(
+      "/api/v1/map/places/:id/hierarchy",
+      placeDetailsController.getHierarchy.bind(placeDetailsController),
+    );
+    router.get(
+      "/api/v1/map/places/:id",
+      placeDetailsController.getDetails.bind(placeDetailsController),
+    );
+  }
 
   if (tileController) {
     router.get("/api/v1/map/styles/:style.json", tileController.serveStyle.bind(tileController));
@@ -168,8 +212,8 @@ export function createRouter(
   }
 
   if (locationIngestController) {
-    router.post("/api/v1/map/locations/ingest", locationIngestController.ingest.bind(locationIngestController));
-    router.post("/api/v1/map/places/ingest", locationIngestController.ingest.bind(locationIngestController));
+    router.post("/api/v1/map/locations/ingest", ...poiMutationGuard, locationIngestController.ingest.bind(locationIngestController));
+    router.post("/api/v1/map/places/ingest", ...poiMutationGuard, locationIngestController.ingest.bind(locationIngestController));
   }
 
   if (enrichmentController) {
@@ -195,7 +239,7 @@ export function createRouter(
 
   if (scraperController) {
     router.get("/api/v1/map/scrapers", scraperController.list.bind(scraperController));
-    router.post("/api/v1/map/scrapers/run", scraperController.run.bind(scraperController));
+    router.post("/api/v1/map/scrapers/run", ...poiMutationGuard, scraperController.run.bind(scraperController));
     router.get("/api/v1/map/scrapers/status", scraperController.status.bind(scraperController));
   }
 

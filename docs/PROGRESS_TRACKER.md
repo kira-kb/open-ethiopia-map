@@ -79,7 +79,7 @@
 
 ### Module 8: API Key Authentication & Admin Web Portal
 - [x] **8.1** Create `ApiKey` Entity with Scope Enforcement (`service` vs `public`)
-- [x] **8.2** Implement `ApiKeyStore` with Persistence & Admin Credentials (`kirubelbewket@gmail.com` / `Pass@123`)
+- [x] **8.2** Implement DB-backed API keys and env-configured admin credentials (Phase 1 replaced the original in-memory store)
 - [x] **8.3** Implement `AdminAuthService` with HMAC-SHA256 Signed Tokens
 - [x] **8.4** Create `apiKeyAuth` & `adminAuth` Middlewares (`X-API-Key`, `Bearer`, `?key=`)
 - [x] **8.5** Implement `AdminPortalController` & Self-Contained Web Portal UI (`GET /portal`)

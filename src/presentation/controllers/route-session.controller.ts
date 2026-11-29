@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { CreateRouteSessionUseCase, GetRouteSessionUseCase, ReplanRouteSessionUseCase, GetRouteHistoryUseCase, CloseRouteSessionUseCase, CheckDeviationUseCase } from "../../application/use-cases";
 import { CreateRouteSessionSchema, ReplanRouteSessionSchema } from "../dto/route-session.dto";
-import { errorResponse } from "../dto";
+import { errorResponse, PaginationQuerySchema } from "../dto";
 import { EthiopianTranslator, SupportedLanguage } from "../../domain/services/localization/ethiopian-translator";
 
 export class RouteSessionController {
@@ -21,6 +21,7 @@ export class RouteSessionController {
       const lang = EthiopianTranslator.resolveLanguage(req);
 
       const { session, cached } = await this.createUseCase.execute({
+        tenantId: this.tenantOf(req),
         deliveryId: parsed.deliveryId,
         origin: parsed.origin,
         destination: parsed.destination,
@@ -46,7 +47,7 @@ export class RouteSessionController {
     try {
       const sessionId = req.params.id as string;
       const lang = EthiopianTranslator.resolveLanguage(req);
-      const session = await this.getUseCase.execute(sessionId);
+      const session = await this.getUseCase.execute(sessionId, this.tenantOf(req));
       if (!session) {
         res.status(404).json(errorResponse("NOT_FOUND", "Route session not found"));
         return;
@@ -64,7 +65,7 @@ export class RouteSessionController {
     try {
       const deliveryId = req.params.deliveryId as string;
       const lang = EthiopianTranslator.resolveLanguage(req);
-      const session = await this.getUseCase.executeByDeliveryId(deliveryId);
+      const session = await this.getUseCase.executeByDeliveryId(deliveryId, this.tenantOf(req));
       if (!session) {
         res.status(404).json(errorResponse("NOT_FOUND", "Route session not found for delivery"));
         return;
@@ -85,6 +86,7 @@ export class RouteSessionController {
       const lang = EthiopianTranslator.resolveLanguage(req);
 
       const { session, revision } = await this.replanUseCase.execute({
+        tenantId: this.tenantOf(req),
         sessionId: req.params.id as string,
         origin: parsed.origin,
         destination: parsed.destination,
@@ -116,13 +118,31 @@ export class RouteSessionController {
 
   async getHistory(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+      const pagination = PaginationQuerySchema.parse(req.query ?? {});
       const lang = EthiopianTranslator.resolveLanguage(req);
-      const revisions = await this.historyUseCase.execute(req.params.id as string);
+      const executePage = (this.historyUseCase as any).executePage;
+      const page = typeof executePage === "function"
+        ? await executePage.call(
+            this.historyUseCase,
+            req.params.id as string,
+            this.tenantOf(req),
+            pagination,
+          )
+        : {
+            revisions: await this.historyUseCase.execute(req.params.id as string, this.tenantOf(req)),
+            total: undefined as number | undefined,
+          };
+      const total = page.total ?? page.revisions.length;
       res.json({
         success: true,
-        data: { revisions: revisions.map((r) => this.revisionToDto(r, lang)) },
+        data: { revisions: page.revisions.map((r: any) => this.revisionToDto(r, lang)) },
+        meta: { total, limit: pagination.limit, offset: pagination.offset },
       });
-    } catch (err) {
+    } catch (err: unknown) {
+      if (err && typeof err === "object" && "issues" in err) {
+        res.status(400).json(errorResponse("VALIDATION_ERROR", "Invalid pagination query", err));
+        return;
+      }
       next(err);
     }
   }
@@ -130,6 +150,7 @@ export class RouteSessionController {
   async close(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       await this.closeUseCase.execute({
+        tenantId: this.tenantOf(req),
         sessionId: req.params.id as string,
         reason: req.body?.reason === "cancelled" ? "cancelled" : "completed",
       });
@@ -141,17 +162,41 @@ export class RouteSessionController {
 
   async checkDeviation(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const latitude = req.body?.latitude ?? req.body?.lat;
-      const longitude = req.body?.longitude ?? req.body?.lng;
-      if (latitude == null || longitude == null) {
-        res.status(400).json({ success: false, message: "latitude and longitude (or lat and lng) required" });
+      const rawLatitude = req.body?.latitude ?? req.body?.lat;
+      const rawLongitude = req.body?.longitude ?? req.body?.lng;
+      const latitude = Number(rawLatitude);
+      const longitude = Number(rawLongitude);
+      if (
+        rawLatitude == null ||
+        rawLongitude == null ||
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        Math.abs(latitude) > 90 ||
+        Math.abs(longitude) > 180
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "valid finite latitude and longitude (or lat and lng) required",
+        });
         return;
       }
+
+      let thresholdMeters: number | undefined;
+      if (req.body?.thresholdMeters != null) {
+        thresholdMeters = Number(req.body.thresholdMeters);
+        if (!Number.isFinite(thresholdMeters) || thresholdMeters < 0) {
+          res.status(400).json({ success: false, message: "thresholdMeters must be non-negative" });
+          return;
+        }
+      }
+
       const lang = EthiopianTranslator.resolveLanguage(req);
       const result = await this.deviationUseCase.execute({
+        tenantId: this.tenantOf(req),
         sessionId: req.params.id as string,
-        latitude: Number(latitude),
-        longitude: Number(longitude),
+        latitude,
+        longitude,
+        thresholdMeters,
       });
 
       const message = lang === "am"
@@ -159,15 +204,19 @@ export class RouteSessionController {
             ? "አሽከርካሪው በትክክለኛው መንገድ ላይ ነው"
             : result.status === "off_route"
             ? `አሽከርካሪው ከተመደበው መንገድ ${EthiopianTranslator.formatDistance(result.deviationMeters, "am")} ወጥቷል`
+            : result.status === "unavailable"
+            ? "የመንገድ ጂኦሜትሪ አልተገኘም"
             : "የመንገድ ክፍለ ጊዜ አልተገኘም")
         : (result.status === "on_route"
             ? "Driver is on route"
             : result.status === "off_route"
             ? `Driver is off route by ${EthiopianTranslator.formatDistance(result.deviationMeters, "en")}`
+            : result.status === "unavailable"
+            ? "Route geometry unavailable"
             : "Route session not found");
 
       res.json({
-        success: true,
+        success: result.status === "on_route" || result.status === "off_route",
         data: {
           ...result,
           message,
@@ -176,6 +225,10 @@ export class RouteSessionController {
     } catch (err) {
       next(err);
     }
+  }
+
+  private tenantOf(req: Request): string {
+    return (req as any).tenantId || "default";
   }
 
   private sessionToDto(session: any, lang: SupportedLanguage = "en"): any {
@@ -202,6 +255,7 @@ export class RouteSessionController {
   private revisionToDto(revision: any, lang: SupportedLanguage = "en"): any {
     return {
       id: revision.id,
+      previousRevisionId: revision.previousRevisionId ?? null,
       version: revision.version,
       provider: revision.provider,
       profile: revision.profile,

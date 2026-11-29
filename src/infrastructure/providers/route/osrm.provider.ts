@@ -1,17 +1,29 @@
 import { IRouteProvider, RouteRequest, RouteResult, Logger } from "../../../domain/interfaces";
-import { Coordinates } from "../../../domain/value-objects";
+import { normalizeProfile, RouteProfile } from "../../../domain/value-objects";
+import { RoutingError } from "../../../domain/errors/routing.errors";
 import { config } from "../../config";
 import { OsrmRouteMapper } from "./mappers/osrm-route.mapper";
 
-// In single-graph deployment (ethiopia-unified.lua), local OSRM serves the unified road network under 'driving'.
-// Vehicle / mode specific calibrations (bajaj, walking, cycling) are accurately calculated via EtaEnhancer.
-const PROFILE_MAP: Record<string, string> = {
-  driving: "driving",
-  bajaj: "driving",
-  cycling: "driving",
-  walking: "driving",
-  motorcycle: "driving",
+// The single local graph is built from ethiopia-unified.lua, which is a
+// motorized-only profile. It must not advertise walking or cycling; those modes
+// need a provider with real pedestrian/bicycle data.
+const LOCAL_PROFILE_MAP: Partial<Record<RouteProfile, string>> = {
+  [RouteProfile.DRIVING]: "driving",
+  [RouteProfile.BAJAJ]: "driving",
+  [RouteProfile.MOTORCYCLE]: "driving",
 };
+
+// The public OSRM demo exposes only its driving graph. It does not expose our
+// Ethiopian graph, Bajaj/motorcycle profiles, or verified bicycle/foot graphs.
+const PUBLIC_PROFILE_MAP: Partial<Record<RouteProfile, string>> = {
+  [RouteProfile.DRIVING]: "driving",
+};
+
+const SUPPORTED_PROFILES = new Set<RouteProfile>([
+  RouteProfile.DRIVING,
+  RouteProfile.BAJAJ,
+  RouteProfile.MOTORCYCLE,
+]);
 
 export class OsrmRouteProvider implements IRouteProvider {
   readonly name = "osrm";
@@ -19,10 +31,26 @@ export class OsrmRouteProvider implements IRouteProvider {
 
   constructor(private readonly logger?: Logger) {}
 
+  supportsProfile(profile: string): boolean {
+    const normalized = normalizeProfile(profile);
+    return normalized !== undefined && SUPPORTED_PROFILES.has(normalized);
+  }
+
   async route(request: RouteRequest): Promise<RouteResult> {
+    const profile = normalizeProfile(request.profile);
+    if (
+      !profile ||
+      (!LOCAL_PROFILE_MAP[profile] && !PUBLIC_PROFILE_MAP[profile])
+    ) {
+      throw new RoutingError(
+        "PROFILE_NOT_SUPPORTED",
+        `OSRM does not support profile "${request.profile}"`,
+        400,
+      );
+    }
+
     const points = [request.origin, ...(request.stops || []), request.destination];
     const coordsStr = points.map((c) => `${c.longitude},${c.latitude}`).join(";");
-    const osrmServiceProfile = PROFILE_MAP[request.profile] || "driving";
 
     const candidateUrls: string[] = [config.routeProvider.osrm.baseUrl];
     if (config.routeProvider.osrm.allowPublicFallback) {
@@ -34,8 +62,10 @@ export class OsrmRouteProvider implements IRouteProvider {
     for (const baseUrl of candidateUrls) {
       const isPublic = baseUrl.includes("project-osrm.org");
       const serviceProfile = isPublic
-        ? (request.profile === "cycling" ? "bicycle" : request.profile === "walking" ? "foot" : "driving")
-        : osrmServiceProfile;
+        ? PUBLIC_PROFILE_MAP[profile]
+        : LOCAL_PROFILE_MAP[profile];
+
+      if (!serviceProfile) continue;
 
       const url = new URL(
         `${baseUrl}/route/v1/${serviceProfile}/${coordsStr}`,
@@ -51,17 +81,18 @@ export class OsrmRouteProvider implements IRouteProvider {
 
       try {
         const res = await fetch(url.toString(), { signal: controller.signal });
-        if (res.ok) {
-          const raw = await res.json();
-          const routes = this.mapper.map(raw, this.name, request.lang || "en");
-          if (isPublic) {
-            this.logger?.warn("OSRM routed via public fallback (router.project-osrm.org) because local instance failed or is offline", {
-              profile: request.profile,
-            });
-          }
-          return { routes, provider: this.name };
+        if (!res.ok) {
+          throw new Error(`OSRM (${baseUrl}) returned HTTP ${res.status}: ${res.statusText}`);
         }
-        lastError = new Error(`OSRM (${baseUrl}) returned HTTP ${res.status}: ${res.statusText}`);
+
+        const raw = await res.json();
+        const routes = this.mapper.map(raw, this.name, request.lang || "en");
+        if (isPublic) {
+          this.logger?.warn("OSRM routed via public fallback (router.project-osrm.org) because local instance failed or is offline", {
+            profile: request.profile,
+          });
+        }
+        return { routes, provider: this.name };
       } catch (err) {
         lastError = err as Error;
         this.logger?.warn(`OSRM attempt failed on ${baseUrl}: ${(err as Error).message}`);
@@ -70,6 +101,6 @@ export class OsrmRouteProvider implements IRouteProvider {
       }
     }
 
-    throw lastError || new Error("OSRM routing failed");
+    throw lastError || new RoutingError("ROUTING_UNAVAILABLE", "OSRM routing failed", 503);
   }
 }

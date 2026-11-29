@@ -27,6 +27,11 @@ RUN npm run build
 COPY web/package*.json ./web/
 RUN cd web && npm install
 COPY web ./web/
+COPY docs/skill.md ./docs/skill.md
+# Keep browser builds same-origin by default. An explicit build arg is the only
+# supported split-host override; it also takes precedence over web/.env.local.
+ARG NEXT_PUBLIC_MAP_API_URL=
+ENV NEXT_PUBLIC_MAP_API_URL=${NEXT_PUBLIC_MAP_API_URL}
 RUN cd web && npm run build
 
 # Stage 2: Final Multi-Process Runtime Image (OSRM + Node.js + Web)

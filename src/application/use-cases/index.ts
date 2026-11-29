@@ -9,3 +9,25 @@ export { ReplanRouteSessionUseCase, type ReplanRouteSessionCommand } from "./rep
 export { GetRouteHistoryUseCase } from "./get-route-history.use-case";
 export { CloseRouteSessionUseCase, type CloseRouteSessionCommand } from "./close-route-session.use-case";
 export { CheckDeviationUseCase, type CheckDeviationCommand, type DeviationResult } from "./check-deviation.use-case";
+export {
+  ValidateAddisCoverageUseCase,
+  ADDIS_AREA_ID,
+  ADDIS_AREA_NAME,
+  type ValidateAddisCoverageOptions,
+  type ValidateAddisCoverageResult,
+} from "./geo/validate-addis-coverage.use-case";
+export {
+  ReplicateArchiveUseCase,
+  type ReplicateArchiveOptions,
+  type ReplicateArchiveResult,
+} from "./geo/replicate-archive.use-case";
+export {
+  BackupPostgresUseCase,
+  type BackupPostgresOptions,
+  type BackupPostgresResult,
+} from "./db/backup-postgres.use-case";
+export {
+  RehearsePostgresRestoreUseCase,
+  type RehearsePostgresRestoreOptions,
+  type RehearsePostgresRestoreResult,
+} from "./db/rehearse-postgres-restore.use-case";

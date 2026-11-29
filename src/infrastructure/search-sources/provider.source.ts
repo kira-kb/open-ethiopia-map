@@ -1,6 +1,7 @@
 import { ISearchSource, SearchSourceQuery } from "../../domain/interfaces/search-source.interface";
 import { SearchResult } from "../../domain/entities/search-result.entity";
 import { IGeocodeProvider, Logger } from "../../domain/interfaces";
+import { isWithinCoordinateBoundingBox } from "../../domain/value-objects";
 import { Place, LocationType, LOCATION_TYPE_EXTRA_FIELDS } from "../../domain/entities";
 
 export class ProviderSource implements ISearchSource {
@@ -18,6 +19,7 @@ export class ProviderSource implements ISearchSource {
         limit: query.limit,
         lat: query.lat,
         lng: query.lng,
+        bbox: query.bbox,
         city: query.city,
       });
 
@@ -25,7 +27,11 @@ export class ProviderSource implements ISearchSource {
       // High-confidence place ingestion is handled asynchronously
       // by the CacheWarmWorker listening to SearchPerformed events.
 
-      return results.map((place: Place) => {
+      return results
+        .filter((place: Place) =>
+          isWithinCoordinateBoundingBox(query.bbox, place.latitude, place.longitude),
+        )
+        .map((place: Place) => {
         const locationType = place.locationType;
         const extraFields = locationType ? LOCATION_TYPE_EXTRA_FIELDS[locationType] || [] : [];
 
@@ -40,6 +46,10 @@ export class ProviderSource implements ISearchSource {
           latitude: place.latitude,
           longitude: place.longitude,
           locationType: locationType || undefined,
+          category: place.category || undefined,
+          aliases: place.aliases || [],
+          verified: place.verified,
+          matchedName: place.displayName || place.name,
           source: "PROVIDER" as const,
           score: place.confidence || 0.3,
           rawScore: place.confidence || 0.3,

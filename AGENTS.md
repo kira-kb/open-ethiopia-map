@@ -4,7 +4,7 @@
 
 PackMan Map Service is a standalone Express.js microservice that acts as the **canonical routing and location intelligence authority**. It uses DDD (Domain-Driven Design) with four layers: Domain, Application, Infrastructure, Presentation. It has its own PostgreSQL database (`packman_maps`) and Redis cache, and is consumed by customer app, driver app, and data-service.
 
-> **Port**: 8084 (default)
+> **Port**: 8084 (default Node service); standalone Docker exposes 7860 by default
 
 ---
 
@@ -46,16 +46,20 @@ Implements domain interfaces — database, cache, providers, workers.
 |---|---|---|
 | **PrismaPlaceRepository** | `database/prisma-place.repository.ts` | IPlaceRepository — raw SQL for search/haversine, CRUD for SavedPlace |
 | **PrismaRouteSessionRepository** | `database/prisma-route-session.repository.ts` | IRouteSessionRepository — session + revision persistence |
-| **RedisCache** | `cache/redis.cache.ts` | ICache — ioredis with `map:` prefix, graceful degradation |
+| **Prisma factory** | `database/prisma.factory.ts` | One shared Prisma client and explicit `pg.Pool`; `pingDatabase()` for readiness |
+| **RedisCache** | `cache/redis.cache.ts` | ICache — ioredis with `map:` prefix, graceful degradation, `ping()` for readiness |
+| **DiskTileCache** | `cache/disk-tile-cache.ts` | Bounded raster tile cache with TTL and expired/LRU eviction |
 | **RecommendationCache** | `cache/recommendation.cache.ts` | IRecommendationCache — per-coordinate, 7-day TTL |
 | **SessionCache** | `cache/session.cache.ts` | Route session cache — 24h TTL |
-| **OsrmRouteProvider** | `providers/osrm-route.provider.ts` | IRouteProvider — OSRM HTTP API |
-| **PhotonGeocodeProvider** | `providers/photon-geocode.provider.ts` | IGeocodeProvider — Photon (Komoot) API |
-| **RouteProviderRegistry** | `providers/route-provider.registry.ts` | IRouteProvider — primary/fallback with health tracking |
+| **OsrmRouteProvider** | `providers/route/osrm.provider.ts` | IRouteProvider — OSRM HTTP API |
+| **GraphHopperRouteProvider** | `providers/route/graphhopper.provider.ts` | IRouteProvider — GraphHopper HTTP API/fallback |
+| **PhotonGeocodeProvider** | `providers/geocode/photon.provider.ts` | IGeocodeProvider — Photon (Komoot) API |
+| **RouteProviderRegistry** | `providers/registry/route-provider.registry.ts` | IRouteProvider — primary/fallback with health tracking and `RouteProviderChanged` |
 | **InMemoryEventBus** | `queue/in-memory-event-bus.ts` | IEventBus — process-local pub/sub |
 | **CircuitBreaker** | `resilience/circuit-breaker.ts` | CLOSED/OPEN/HALF_OPEN state machine |
+| **InMemoryMetricsRegistry** | `metrics/in-memory.metrics.ts` | Bounded counters/gauges/histograms exposed at `/metrics` |
 | **Search Sources** | `search-sources/` | SavedPlacesSource (priority 100), PackManLocationsSource (75), RecommendationSource (50), ProviderSource (25) |
-| **Workers** | `workers/` | PlaceImportWorker, CacheWarmWorker, ConfidenceWorker (commented out) |
+| **Workers** | `workers/` | PlaceImportWorker, CacheWarmWorker, ConfidenceWorker, RedisEventBridge (Redis Stream consumer) |
 | **Import/Scraping** | `importers/, scrapers/` | CsvImporter, ShoppingMallScraper, scraper registry |
 
 ### Presentation Layer (`src/presentation/`)
@@ -78,6 +82,9 @@ Express routes, controllers, DTOs.
 | `/api/v1/map/routes/session/:id/check-deviation` | POST | RouteSessionController.checkDeviation() |
 | `/api/v1/map/routes/session/:id/history` | GET | RouteSessionController.getHistory() |
 | `/health` | GET | HealthController.check() |
+| `/health/live` | GET | HealthController.live() — process-only |
+| `/health/ready` | GET | HealthController.ready() — real PostgreSQL/Redis/provider checks |
+| `/metrics` | GET | MetricsController.expose() |
 
 ---
 
@@ -98,8 +105,8 @@ Express routes, controllers, DTOs.
 | 7 — Customer Route Flow | Partly Done |
 | 8 — Driver Route Flow | Partly Done |
 | 9 — Route Audit (immutable revisions + previousRevisionId chain) | Done |
-| 10 — Provider Switching (event defined, never fires) | Partly Done |
-| 11 — Event Integration (Redis pub/sub bridge) | Not Started |
+| 10 — Provider Switching (GraphHopper failover event) | Done |
+| 11 — Event Integration (Redis Stream bridge) | Done |
 | 12 — Tracking Separation (planned vs actual) | Done |
 | 13 — Architecture Validation | Not Started |
 
@@ -117,8 +124,7 @@ Express routes, controllers, DTOs.
 - `docs/ROUTE_SESSION_IMPLEMENTATION_PLAN.md`
 
 **Remaining**:
-- Register second route provider (GraphHopper) so RouteProviderChanged fires (Phase 10)
-- Bridge delivery-service Redis pub/sub to InMemoryEventBus (Phase 11)
+- Require external producers to publish directly to `delivery:lifecycle:stream` with stable event IDs (outside this repository)
 - Architecture validation pass (Phase 13)
 - Remove app fallback routing code once sessions are guaranteed
 
@@ -139,7 +145,7 @@ Express routes, controllers, DTOs.
 | Saved places (soft-delete, multi-user) | Done |
 | Recommendation engine (deterministic) | Done |
 | Search pipeline (4 sources, ranked, deduped) | Done |
-| ConfidenceWorker (subscribes to delivery events) | Commented out |
+| ConfidenceWorker (subscribes to delivery stream events) | Done |
 
 **Key files**:
 - `src/domain/entities/location.entity.ts`
@@ -157,9 +163,8 @@ Express routes, controllers, DTOs.
 - `src/infrastructure/workers/confidence.worker.ts`
 
 **Remaining**:
-- Prisma-backed enrichment/confidence repositories (currently in-memory)
-- ConfidenceWorker un-comment once event bridge exists
-- Prisma migration for Location models
+- No remaining Prisma work for the current Location models; both migrations are checked in
+- Keep external delivery producers on `delivery:lifecycle:stream` with stable event IDs so confidence application is exactly once end to end
 
 ---
 
@@ -191,8 +196,8 @@ Express routes, controllers, DTOs.
 | GeocodeProviderRegistry | Done |
 | Circuit breaker (3 consecutive failures) | Done |
 | ProviderHealth persistence | Done |
-| Second route provider (GraphHopper) | Not Started |
-| RouteProviderChanged event wiring | Not Started |
+| Second route provider (GraphHopper) | Done |
+| RouteProviderChanged event wiring | Done |
 
 ---
 
@@ -206,7 +211,13 @@ Express routes, controllers, DTOs.
 | Route computation cache (1h TTL, MD5 hash) | Done |
 | InMemoryEventBus | Done |
 | Structured JSON logger | Done |
-| Metrics registry (noop) | Done |
+| Bounded in-process metrics registry and `/metrics` | Done |
+| Checked-in Prisma migrations with fail-closed startup | Done |
+| Shared Prisma client with explicit `pg.Pool` | Done |
+| `/health/live` and `/health/ready` with real dependency probes | Done |
+| Bounded raster tile cache with TTL/LRU eviction | Done |
+| Correlation/tenant/redacted-key structured logs | Done |
+| Graceful SIGTERM/SIGINT shutdown | Done |
 | TTL refresh on cache access | Not Implemented |
 | Revision cache (individual revision lookup) | Not Implemented |
 
@@ -216,7 +227,7 @@ Express routes, controllers, DTOs.
 
 1. **Manual constructor injection** — No DI framework. All wiring in `main()` in `index.ts`.
 
-2. **Separate Prisma client** for route session (`PrismaPg` adapter) — avoids conflict with the main Prisma client used for place operations.
+2. **One shared Prisma client and one explicit `pg.Pool`** — `src/infrastructure/database/prisma.factory.ts` creates both once; all repositories receive the same client.
 
 3. **Raw SQL for geospatial** — Place repository uses `ILIKE` + haversine distance in raw SQL rather than PostGIS extension.
 
@@ -228,9 +239,19 @@ Express routes, controllers, DTOs.
 
 7. **Immutable route revisions** — Every re-plan creates a new `RouteRevision` with `previousRevisionId` chain. Old revisions never modified.
 
-8. **Event-driven but not yet bridged** — `InMemoryEventBus` exists with all event types defined. Delivery-service uses Redis pub/sub. No bridge connects them. HTTP calls from data-service are a pragmatic workaround.
+8. **Event-driven with a Redis Stream bridge** — `InMemoryEventBus` handles process-local events, and `RedisEventBridge` consumes `delivery:lifecycle:stream` through a consumer group with retries and a DLQ. External producers should publish directly to the stream with stable event IDs.
 
 9. **Graceful degradation everywhere** — Redis unavailable = no cache. Provider fails = fallback. Session creation fails = delivery works without session (apps use fallback routing).
+
+10. **Checked-in migrations at deploy time** — `scripts/start.sh` runs `scripts/migrate.sh` with `prisma migrate deploy` and exits before listening if migration fails. Legacy databases require an explicit, confirmed one-time baseline; `prisma db push` is not a deployment path.
+
+11. **Real health probes** — `/health/live` is process-only; `/health/ready` performs PostgreSQL `SELECT 1`, Redis `PING`, and route-provider checks. Compose healthcheck uses readiness.
+
+12. **Bounded raster cache** — `DiskTileCache` validates PNG/JPEG bytes, enforces file/byte/TTL limits, and never evicts operator-managed `data/tiles` files.
+
+13. **Same-origin browser config** — the web app defaults to relative API URLs; only `pk_live_` public keys may be embedded in browser builds. Correlation IDs, tenants, and hashed key IDs stay in structured logs, never metric labels.
+
+14. **Profile-capable routing** — the bundled OSRM graph from `ethiopia-unified.lua` is motorized-only and serves `driving`/`bajaj`/`motorcycle`. `cycling` and `walking` are never remapped to driving; they use GraphHopper `bike`/`foot` and fail explicitly if no capable provider is configured. Provider-supplied foot/bike ETAs are preserved instead of being overwritten with flat speeds or motorized rush-hour multipliers.
 
 ---
 
@@ -294,7 +315,7 @@ User selects a place
   → Update RecommendationCache (accepted name only, NO confidence boost)
   → Optionally save to SavedPlace
   → Publish LocationEnriched event
-  → [Future] Delivery events → ConfidenceWorker → LocationConfidence updated
+  → Delivery lifecycle stream → RedisEventBridge → ConfidenceWorker → LocationConfidence updated
 ```
 
 ---
@@ -335,17 +356,18 @@ User selects a place
 ### Route Session (Phases 7–13)
 - [ ] **Phase 7 — Customer Route Flow**: Remove OSRM fallback once all deliveries have sessions
 - [ ] **Phase 8 — Driver Route Flow**: Remove multi-provider fallback once sessions guaranteed
-- [ ] **Phase 10 — Provider Switching**: Register GraphHopper as second provider; verify RouteProviderChanged fires on failover
-- [ ] **Phase 11 — Event Integration**: Build Redis pub/sub → InMemoryEventBus bridge; connect DeliveryCreated→CreateRouteSession, DeliveryCompleted→CloseRouteSession
+- [ ] **Phase 10 — Provider Switching Verification**: Keep dual-provider tests green when provider health state changes
+- [ ] **Phase 11 — Producer Integration**: External delivery producers must publish directly to `delivery:lifecycle:stream` with stable event IDs (outside this repository)
 - [ ] **Phase 13 — Architecture Validation**: Review all phases for consistency, verify no duplicated geometry/logic, DDD boundaries preserved
 - [ ] **Cleanup**: Visual "off route" indicator on driver map; TTL refresh on cache access; RevisionCache for individual revision lookup
 
 ### Location Intelligence
-- [ ] Prisma-backed enrichment repository (currently in-memory array)
-- [ ] Un-comment ConfidenceWorker once delivery event bridge exists
-- [ ] Prisma migration for Location, LocationEnrichment, LocationConfidence, and all new location models
+- [x] Prisma-backed enrichment and confidence repositories
+- [x] Active ConfidenceWorker driven by the Redis delivery stream
+- [x] Checked-in Prisma migrations for Location and confidence models
+- [ ] Ensure external producers use stable event IDs so confidence events are exactly once end to end
 
 ### Provider System
-- [ ] Register GraphHopper as a second IRouteProvider
-- [ ] Wire RouteProviderChanged event publishing in failover scenarios
+- [x] GraphHopper registered as a second IRouteProvider
+- [x] RouteProviderChanged event publishing on provider failover
 - [ ] Test circuit breaker behavior with dual providers

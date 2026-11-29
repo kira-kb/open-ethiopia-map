@@ -73,13 +73,10 @@ export class RoadRestrictionService {
     let isBlocked = false;
 
     for (const zone of activeZones) {
-      const isIntersecting = coordinates.some(
-        ([lng, lat]) =>
-          lat >= zone.bbox.minLat &&
-          lat <= zone.bbox.maxLat &&
-          lng >= zone.bbox.minLng &&
-          lng <= zone.bbox.maxLng,
-      );
+      const isIntersecting = coordinates.some((point, index) => {
+        if (index === coordinates.length - 1) return false;
+        return this.segmentIntersectsBbox(point, coordinates[index + 1], zone.bbox);
+      });
 
       if (isIntersecting) {
         violatingZones.push(zone);
@@ -94,5 +91,47 @@ export class RoadRestrictionService {
       violatingZones,
       isBlocked,
     };
+  }
+
+  /** Liang-Barsky segment/AABB intersection, including segments that cross a zone without a vertex inside it. */
+  private segmentIntersectsBbox(
+    start: [number, number],
+    end: [number, number],
+    bbox: RestrictedZone["bbox"],
+  ): boolean {
+    const [x1, y1] = start;
+    const [x2, y2] = end;
+
+    if (
+      (y1 >= bbox.minLat && y1 <= bbox.maxLat && x1 >= bbox.minLng && x1 <= bbox.maxLng) ||
+      (y2 >= bbox.minLat && y2 <= bbox.maxLat && x2 >= bbox.minLng && x2 <= bbox.maxLng)
+    ) {
+      return true;
+    }
+
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    let tMin = 0;
+    let tMax = 1;
+
+    const clip = (p: number, q: number): boolean => {
+      if (p === 0) return q >= 0;
+      const r = q / p;
+      if (p < 0) {
+        if (r > tMax) return false;
+        if (r > tMin) tMin = r;
+      } else {
+        if (r < tMin) return false;
+        if (r < tMax) tMax = r;
+      }
+      return true;
+    };
+
+    return (
+      clip(-dx, x1 - bbox.minLng) &&
+      clip(dx, bbox.maxLng - x1) &&
+      clip(-dy, y1 - bbox.minLat) &&
+      clip(dy, bbox.maxLat - y1)
+    );
   }
 }

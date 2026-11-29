@@ -20,6 +20,8 @@ export class PackManLocationsSource implements ISearchSource {
         city: query.city,
         lat: query.lat,
         lng: query.lng,
+        bbox: query.bbox,
+        categories: query.categories,
       });
 
       return dbResults.map((place) => {
@@ -39,6 +41,10 @@ export class PackManLocationsSource implements ISearchSource {
           latitude: place.latitude,
           longitude: place.longitude,
           locationType: lt || undefined,
+          category: place.category || undefined,
+          aliases: place.aliases || [],
+          verified: place.verified,
+          matchedName: place.displayName || place.name,
           source: "PACKMAN" as const,
           score: place.confidence || 0.5,
           rawScore: place.confidence || 0.5,

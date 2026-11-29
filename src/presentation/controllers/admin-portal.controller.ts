@@ -1,11 +1,31 @@
 import { Request, Response } from "express";
-import { ApiKeyStore } from "../../infrastructure/database/api-key.store";
+import { IApiKeyRepository } from "../../domain/interfaces/api-key-repository.interface";
+import { ApiKeyPermission, ApiKeyRole, PUBLIC_KEY_PERMISSIONS } from "../../domain/entities/api-key.entity";
 import { AdminAuthService } from "../../application/services/admin-auth.service";
 import { Logger } from "../../domain/interfaces";
 
+const VALID_ROLES: ApiKeyRole[] = ["service", "public", "admin"];
+const VALID_PERMISSIONS: ApiKeyPermission[] = [
+  "*",
+  "search:read",
+  "tiles:read",
+  "route:read",
+  "route:write",
+  "matrix:read",
+  "dispatch:write",
+  "session:read",
+  "session:write",
+  "telemetry:write",
+  "map:match",
+  "poi:write",
+  "saved-places:read",
+  "saved-places:write",
+  "admin:keys",
+];
+
 export class AdminPortalController {
   constructor(
-    private readonly apiKeyStore: ApiKeyStore,
+    private readonly apiKeyRepository: IApiKeyRepository,
     private readonly adminAuthService: AdminAuthService,
     private readonly logger?: Logger
   ) {}
@@ -38,53 +58,84 @@ export class AdminPortalController {
 
   public async getMe(req: Request, res: Response): Promise<void> {
     const adminUser = (req as any).adminUser;
-    res.json({
-      success: true,
-      user: adminUser || { email: "kirubelbewket@gmail.com", role: "admin" },
-    });
+    if (!adminUser) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+    res.json({ success: true, user: adminUser });
   }
 
   public async listKeys(req: Request, res: Response): Promise<void> {
     try {
-      const keys = await this.apiKeyStore.listAll();
+      const keys = await this.apiKeyRepository.listAll();
       res.json({
         success: true,
         count: keys.length,
         keys: keys.map((k) => k.toJSON()),
       });
     } catch (err) {
+      this.logger?.error("Failed to list API keys", { error: (err as Error).message });
       res.status(500).json({ error: "Failed to retrieve API keys" });
     }
   }
 
   public async createKey(req: Request, res: Response): Promise<void> {
     try {
-      const { name, role, rateLimit, allowedOrigins } = req.body || {};
-      if (!name || typeof name !== "string") {
-        res.status(400).json({ error: "Key name is required" });
+      const body = req.body || {};
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      const tenantId = typeof body.tenantId === "string" ? body.tenantId.trim() : "";
+      const role: ApiKeyRole = VALID_ROLES.includes(body.role) ? body.role : "service";
+
+      if (!name || !tenantId) {
+        res.status(400).json({ error: "Key name and tenantId are required" });
         return;
       }
 
-      const validRole = role === "public" ? "public" : "service";
-      const newKey = await this.apiKeyStore.create({
-        name: name.trim(),
-        role: validRole,
-        rateLimit: typeof rateLimit === "number" ? rateLimit : undefined,
-        allowedOrigins: Array.isArray(allowedOrigins) ? allowedOrigins : ["*"],
+      const permissions: ApiKeyPermission[] | undefined = Array.isArray(body.permissions)
+        ? body.permissions.filter((p: unknown): p is ApiKeyPermission =>
+            VALID_PERMISSIONS.includes(p as ApiKeyPermission))
+        : undefined;
+
+      if (role === "public" && permissions?.some((p) => !PUBLIC_KEY_PERMISSIONS.has(p))) {
+        res.status(400).json({ error: "Public API keys may only have browser-safe permissions" });
+        return;
+      }
+
+      let expiresAt: Date | null = null;
+      if (body.expiresAt) {
+        const parsed = new Date(body.expiresAt);
+        if (Number.isNaN(parsed.getTime())) {
+          res.status(400).json({ error: "expiresAt must be a valid ISO date" });
+          return;
+        }
+        expiresAt = parsed;
+      }
+
+      const result = await this.apiKeyRepository.create({
+        name,
+        tenantId,
+        role,
+        permissions,
+        expiresAt,
+        rateLimit: typeof body.rateLimit === "number" ? body.rateLimit : undefined,
+        allowedOrigins: Array.isArray(body.allowedOrigins) ? body.allowedOrigins : ["*"],
       });
 
       this.logger?.info("Created new API key", {
-        id: newKey.id,
-        name: newKey.name,
-        role: newKey.role,
+        id: result.key.id,
+        name: result.key.name,
+        role: result.key.role,
+        tenantId,
       });
 
       res.status(201).json({
         success: true,
-        message: "API key created successfully",
-        key: newKey.toJSON(),
+        message: "API key created. Copy the secret now — it is shown only once.",
+        key: result.key.toJSON(),
+        secret: result.secret,
       });
     } catch (err) {
+      this.logger?.error("Failed to create API key", { error: (err as Error).message });
       res.status(500).json({ error: "Failed to create API key" });
     }
   }
@@ -92,14 +143,14 @@ export class AdminPortalController {
   public async updateKey(req: Request, res: Response): Promise<void> {
     try {
       const id = req.params.id as string;
-      const { name, rateLimit, allowedOrigins, isActive } = req.body || {};
+      const body = req.body || {};
 
-      const updated = await this.apiKeyStore.update(id, {
-        name,
-        rateLimit,
-        allowedOrigins,
-        isActive,
-      });
+      const updated = await this.apiKeyRepository.update(id, {
+        name: typeof body.name === "string" ? body.name.trim() : undefined,
+        rateLimit: typeof body.rateLimit === "number" ? body.rateLimit : undefined,
+        allowedOrigins: Array.isArray(body.allowedOrigins) ? body.allowedOrigins : undefined,
+        isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
+      }, (req as any).adminUser?.email);
 
       if (!updated) {
         res.status(404).json({ error: "API key not found" });
@@ -112,6 +163,7 @@ export class AdminPortalController {
         key: updated.toJSON(),
       });
     } catch (err) {
+      this.logger?.error("Failed to update API key", { error: (err as Error).message });
       res.status(500).json({ error: "Failed to update API key" });
     }
   }
@@ -119,19 +171,40 @@ export class AdminPortalController {
   public async deleteKey(req: Request, res: Response): Promise<void> {
     try {
       const id = req.params.id as string;
-      const deleted = await this.apiKeyStore.delete(id);
+      const revoked = await this.apiKeyRepository.revoke(id, (req as any).adminUser?.email);
 
-      if (!deleted) {
+      if (!revoked) {
         res.status(404).json({ error: "API key not found" });
         return;
       }
 
+      res.json({ success: true, message: "API key revoked successfully" });
+    } catch (err) {
+      this.logger?.error("Failed to revoke API key", { error: (err as Error).message });
+      res.status(500).json({ error: "Failed to revoke API key" });
+    }
+  }
+
+  public async rotateKey(req: Request, res: Response): Promise<void> {
+    try {
+      const id = req.params.id as string;
+      const result = await this.apiKeyRepository.rotate(id, (req as any).adminUser?.email);
+
+      if (!result) {
+        res.status(404).json({ error: "API key not found or permanently revoked" });
+        return;
+      }
+
+      this.logger?.info("Rotated API key", { id });
       res.json({
         success: true,
-        message: "API key revoked and deleted successfully",
+        message: "API key rotated. Copy the new secret now — it is shown only once.",
+        key: result.key.toJSON(),
+        secret: result.secret,
       });
     } catch (err) {
-      res.status(500).json({ error: "Failed to delete API key" });
+      this.logger?.error("Failed to rotate API key", { error: (err as Error).message });
+      res.status(500).json({ error: "Failed to rotate API key" });
     }
   }
 
@@ -509,11 +582,11 @@ export class AdminPortalController {
     <form id="login-form">
       <div class="form-group">
         <label class="form-label">Email Address</label>
-        <input type="email" id="login-email" class="form-input" value="kirubelbewket@gmail.com" required>
+        <input type="email" id="login-email" class="form-input" autocomplete="username" placeholder="Admin email" required>
       </div>
       <div class="form-group">
         <label class="form-label">Password</label>
-        <input type="password" id="login-password" class="form-input" value="Pass@123" required>
+        <input type="password" id="login-password" class="form-input" autocomplete="current-password" placeholder="Admin password" required>
       </div>
       <div id="login-error" style="color: var(--danger); font-size: 13px; margin-bottom: 14px; display: none;"></div>
       <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center; padding: 12px;">Sign In to Console</button>
@@ -536,7 +609,7 @@ export class AdminPortalController {
         <a href="/playground" class="btn btn-secondary btn-sm" style="text-decoration:none; color:#38bdf8; border-color: rgba(56,189,248,0.4); display: flex; align-items: center; gap: 6px;">⚡ API Playground</a>
         <div class="user-pill">
           <span class="status-dot"></span>
-          <span id="user-display">kirubelbewket@gmail.com</span>
+          <span id="user-display">—</span>
         </div>
         <button id="logout-btn" class="btn btn-secondary btn-sm">Sign Out</button>
       </div>
@@ -557,9 +630,9 @@ export class AdminPortalController {
         <div id="metric-public" class="metric-value" style="color: #60a5fa;">0</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Routing & Engine Status</div>
+        <div class="metric-label">Service Status</div>
         <div class="metric-value" style="color: #10b981; font-size: 20px; display: flex; align-items: center; gap: 8px;">
-          <span class="status-dot"></span> Active (OSRM + PMTiles)
+          <span class="status-dot"></span> See /health
         </div>
       </div>
     </div>
@@ -604,7 +677,7 @@ export class AdminPortalController {
           <div style="font-size: 12px; color: var(--text-muted);">Pass via <code>X-API-Key</code> or <code>Authorization: Bearer</code> header:</div>
           <div class="snippet-box">
 curl -X POST http://localhost:8084/api/v1/map/route \\<br>
-&nbsp;&nbsp;-H "X-API-Key: sk_ride_live_addis_..." \\<br>
+&nbsp;&nbsp;-H "X-API-Key: sk_live_&lt;your-service-key&gt;" \\<br>
 &nbsp;&nbsp;-H "Content-Type: application/json" \\<br>
 &nbsp;&nbsp;-d '{"origin":{"latitude":8.9806,"longitude":38.7997},"destination":{"latitude":9.0300,"longitude":38.7400},"profile":"bajaj"}'
           </div>
@@ -616,7 +689,7 @@ curl -X POST http://localhost:8084/api/v1/map/route \\<br>
           <div class="snippet-box">
 map.addSource('ethiopia-streets', {<br>
 &nbsp;&nbsp;type: 'vector',<br>
-&nbsp;&nbsp;tiles: ['http://localhost:8084/api/v1/map/tiles/vector/{z}/{x}/{y}.pbf?key=pk_driver_live_...'],<br>
+&nbsp;&nbsp;tiles: ['http://localhost:8084/api/v1/map/tiles/vector/{z}/{x}/{y}.pbf?key=pk_live_&lt;your-public-key&gt;'],<br>
 &nbsp;&nbsp;maxzoom: 16<br>
 });
           </div>
@@ -636,11 +709,19 @@ map.addSource('ethiopia-streets', {<br>
           <input type="text" id="key-name" class="form-input" placeholder="e.g. Gondar Delivery Dispatcher" required>
         </div>
         <div class="form-group">
+          <label class="form-label">Tenant ID</label>
+          <input type="text" id="key-tenant" class="form-input" placeholder="e.g. packman-delivery" required>
+        </div>
+        <div class="form-group">
           <label class="form-label">Key Role / Security Scope</label>
           <select id="key-role" class="form-select">
             <option value="service">Service (Backend: Full Route Calculation & Telemetry)</option>
             <option value="public">Public (Mobile/Web: Vector Tiles & Autocomplete Only)</option>
           </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Permissions (comma-separated, blank = role defaults)</label>
+          <input type="text" id="key-permissions" class="form-input" placeholder="route:write, session:read, *">
         </div>
         <div class="form-group">
           <label class="form-label">Rate Limit (Requests per minute)</label>
@@ -655,6 +736,21 @@ map.addSource('ethiopia-streets', {<br>
           <button type="submit" class="btn btn-primary">Create Key</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- One-time Secret Modal -->
+  <div id="secret-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal">
+      <h3 class="modal-title">Save this secret now</h3>
+      <p class="modal-subtitle">The secret for <strong id="secret-name"></strong> is shown only once and cannot be recovered. Store it in your secret manager.</p>
+      <div class="form-group">
+        <input id="secret-value" type="text" class="form-input" readonly>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="copy-secret-btn" class="btn btn-secondary">Copy</button>
+        <button type="button" id="close-secret-modal-btn" class="btn btn-primary">Done</button>
+      </div>
     </div>
   </div>
 
@@ -677,6 +773,9 @@ map.addSource('ethiopia-streets', {<br>
     const openCreateModalBtn = document.getElementById('open-create-modal-btn');
     const closeCreateModalBtn = document.getElementById('close-create-modal-btn');
     const createKeyForm = document.getElementById('create-key-form');
+    const secretModal = document.getElementById('secret-modal');
+    const copySecretBtn = document.getElementById('copy-secret-btn');
+    const closeSecretModalBtn = document.getElementById('close-secret-modal-btn');
 
     function showToast(msg) {
       toast.textContent = msg;
@@ -684,8 +783,24 @@ map.addSource('ethiopia-streets', {<br>
       setTimeout(() => { toast.style.display = 'none'; }, 2200);
     }
 
-    function checkAuth() {
+    async function checkAuth() {
+      let user = null;
       if (authToken) {
+        try {
+          const res = await fetch(\`\${API_BASE}/api/v1/admin/auth/me\`, {
+            headers: { 'Authorization': \`Bearer \${authToken}\` }
+          });
+          if (res.ok) user = (await res.json()).user;
+        } catch (err) {
+          user = null;
+        }
+        if (!user) {
+          authToken = null;
+          localStorage.removeItem('ethiopia_map_admin_token');
+        }
+      }
+      if (authToken) {
+        document.getElementById('user-display').textContent = user.email || 'Admin';
         loginView.style.display = 'none';
         dashboardView.style.display = 'block';
         loadKeys();
@@ -757,30 +872,31 @@ map.addSource('ethiopia-streets', {<br>
         else publicCount++;
 
         const tr = document.createElement('tr');
-        const roleBadge = k.role === 'service' 
-          ? '<span class="badge badge-service">Service</span>' 
+        const roleBadge = k.role === 'admin'
+          ? '<span class="badge badge-service">Admin</span>'
+          : k.role === 'service'
+          ? '<span class="badge badge-service">Service</span>'
           : '<span class="badge badge-public">Public</span>';
         
-        const statusBadge = k.isActive 
-          ? '<span class="badge badge-active">Active</span>' 
-          : '<span class="badge badge-disabled">Disabled</span>';
+        const expired = k.expiresAt && new Date(k.expiresAt).getTime() <= Date.now();
+        const statusBadge = k.revokedAt || expired || !k.isActive
+          ? '<span class="badge badge-disabled">Inactive</span>'
+          : '<span class="badge badge-active">Active</span>';
 
         tr.innerHTML = \`
           <td>
             <div style="font-weight: 700;">\${escapeHtml(k.name)}</div>
-            <div style="font-size: 11px; color: var(--text-muted);">Created: \${new Date(k.createdAt).toLocaleDateString()}</div>
+            <div style="font-size: 11px; color: var(--text-muted);">Tenant: \${escapeHtml(k.tenantId)} · Created: \${new Date(k.createdAt).toLocaleDateString()}</div>
           </td>
           <td>\${roleBadge}</td>
           <td>
-            <div class="key-mono">
-              <span>\${k.key.substring(0, 14)}••••••••</span>
-              <button class="btn btn-secondary btn-sm" onclick="copyKey('\${k.key}')">Copy</button>
-            </div>
+            <div class="key-mono"><span>\${escapeHtml(k.keyPrefix)}••••••••</span></div>
           </td>
           <td>\${k.rateLimit} req/min</td>
           <td>\${statusBadge}</td>
           <td>
             <div style="display: flex; gap: 8px;">
+              <button class="btn btn-secondary btn-sm" onclick="rotateKey('\${k.id}')">Rotate</button>
               <button class="btn btn-secondary btn-sm" onclick="toggleKeyStatus('\${k.id}', \${!k.isActive})">
                 \${k.isActive ? 'Disable' : 'Enable'}
               </button>
@@ -802,10 +918,10 @@ map.addSource('ethiopia-streets', {<br>
       });
     }
 
-    window.copyKey = function(key) {
-      navigator.clipboard.writeText(key).then(() => {
-        showToast('API Key copied to clipboard!');
-      });
+    window.showSecret = function(secret, name) {
+      document.getElementById('secret-name').textContent = name;
+      document.getElementById('secret-value').value = secret;
+      modal.style.display = 'flex';
     };
 
     window.toggleKeyStatus = async function(id, isActive) {
@@ -826,16 +942,33 @@ map.addSource('ethiopia-streets', {<br>
     };
 
     window.deleteKey = async function(id) {
-      if (!confirm('Are you sure you want to permanently revoke this key?')) return;
+      if (!confirm('Revoke this key? Existing requests using it will immediately fail.')) return;
       try {
-        await fetch(\`\${API_BASE}/api/v1/admin/api-keys/\${id}\`, {
+        const res = await fetch(\`\${API_BASE}/api/v1/admin/api-keys/\${id}\`, {
           method: 'DELETE',
           headers: { 'Authorization': \`Bearer \${authToken}\` }
         });
+        if (!res.ok) throw new Error('Request failed');
         loadKeys();
-        showToast('API Key permanently revoked');
+        showToast('API Key revoked');
       } catch (err) {
-        alert('Failed to delete key');
+        alert('Failed to revoke key');
+      }
+    };
+
+    window.rotateKey = async function(id) {
+      if (!confirm('Rotate this key? The previous secret will stop working immediately.')) return;
+      try {
+        const res = await fetch(\`\${API_BASE}/api/v1/admin/api-keys/\${id}/rotate\`, {
+          method: 'POST',
+          headers: { 'Authorization': \`Bearer \${authToken}\` }
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || 'Request failed');
+        loadKeys();
+        showSecret(data.secret, data.key.name);
+      } catch (err) {
+        alert('Failed to rotate key');
       }
     };
 
@@ -845,11 +978,24 @@ map.addSource('ethiopia-streets', {<br>
     createModal.addEventListener('click', (e) => {
       if (e.target === createModal) createModal.style.display = 'none';
     });
+    closeSecretModalBtn.addEventListener('click', () => {
+      secretModal.style.display = 'none';
+      document.getElementById('secret-value').value = '';
+    });
+    copySecretBtn.addEventListener('click', () => {
+      const value = document.getElementById('secret-value').value;
+      navigator.clipboard.writeText(value).then(() => showToast('Secret copied'));
+    });
 
     createKeyForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = document.getElementById('key-name').value;
+      const tenantId = document.getElementById('key-tenant').value.trim();
       const role = document.getElementById('key-role').value;
+      const permissions = document.getElementById('key-permissions').value
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
       const rateLimit = parseInt(document.getElementById('key-rate').value, 10);
       const origins = document.getElementById('key-origins').value
         .split(',')
@@ -863,14 +1009,23 @@ map.addSource('ethiopia-streets', {<br>
             'Content-Type': 'application/json',
             'Authorization': \`Bearer \${authToken}\`
           },
-          body: JSON.stringify({ name, role, rateLimit, allowedOrigins: origins })
+          body: JSON.stringify({
+            name,
+            tenantId,
+            role,
+            permissions: permissions.length ? permissions : undefined,
+            rateLimit,
+            allowedOrigins: origins
+          })
         });
         const data = await res.json();
         if (data.success) {
           createModal.style.display = 'none';
           createKeyForm.reset();
           loadKeys();
-          showToast(\`Key generated: \${data.key.name}\`);
+          showSecret(data.secret, data.key.name);
+        } else {
+          alert(data.error || 'Failed to create key');
         }
       } catch (err) {
         alert('Error creating API key');
@@ -1035,7 +1190,7 @@ map.addSource('ethiopia-streets', {<br>
       <div class="header-actions">
         <div class="key-bar">
           <span style="font-size: 12px; color: var(--text-muted); font-weight: 600;">API Key:</span>
-          <input id="api-key-input" type="text" value="sk_delivery_live_gondar_3b1c559812a4">
+          <input id="api-key-input" type="text" placeholder="Paste an API key" autocomplete="off">
         </div>
         <a href="/portal" class="btn btn-outline">🔑 Developer Portal</a>
       </div>

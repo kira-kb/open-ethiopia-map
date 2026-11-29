@@ -15,5 +15,6 @@ redis_data/
 .idea
 .vscode
 README.md
-docs
+docs/*
+!docs/skill.md
 tests

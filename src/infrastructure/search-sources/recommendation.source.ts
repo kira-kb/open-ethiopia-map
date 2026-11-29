@@ -2,6 +2,7 @@ import { ISearchSource, SearchSourceQuery } from "../../domain/interfaces/search
 import { SearchResult } from "../../domain/entities/search-result.entity";
 import { IRecommendationCache } from "../../domain/interfaces";
 import { Logger } from "../../domain/interfaces";
+import { isWithinCoordinateBoundingBox } from "../../domain/value-objects";
 
 export class RecommendationSource implements ISearchSource {
   readonly priority = 50;
@@ -15,12 +16,18 @@ export class RecommendationSource implements ISearchSource {
     try {
       const results: SearchResult[] = [];
 
-      if (!query.lat || !query.lng) return results;
+      if (typeof query.lat !== "number" || typeof query.lng !== "number") return results;
 
-      const nearby = await this.recommendationCache.findNearby(query.lat, query.lng, 100);
+      const nearby = await this.recommendationCache.findNearby(
+        query.lat,
+        query.lng,
+        100,
+        query.tenantId,
+      );
       const q = query.query.toLowerCase();
 
       for (const rec of nearby) {
+        if (!isWithinCoordinateBoundingBox(query.bbox, rec.latitude, rec.longitude)) continue;
         const matchesName =
           rec.recommendedName.toLowerCase().includes(q) ||
           rec.acceptedNames.some((n) => n.toLowerCase().includes(q));
@@ -35,6 +42,8 @@ export class RecommendationSource implements ISearchSource {
             latitude: rec.latitude,
             longitude: rec.longitude,
             locationType: rec.locationType || undefined,
+            aliases: rec.acceptedNames || [],
+            matchedName: rec.recommendedName,
             source: "RECOMMENDATION" as const,
             score: rec.enrichmentCount > 0 ? 0.9 : 0.6,
             rawScore: rec.enrichmentCount > 0 ? 0.9 : 0.6,

@@ -6,6 +6,7 @@ echo "🇪🇹 Open Ethiopia Map & Routing Platform"
 echo "=========================================================="
 
 DATA_DIR="${DATA_DIR:-/data}"
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p "${DATA_DIR}"
 
 ROADS_OSRM="${DATA_DIR}/ethiopia-roads.osrm"
@@ -88,6 +89,12 @@ OSRM_PORT="${OSRM_INTERNAL_PORT:-5000}"
 echo "🚀 Starting OSRM routing engine on 127.0.0.1:${OSRM_PORT}..."
 osrm-routed --algorithm mld "${OSRM_BASE}" --port "${OSRM_PORT}" --max-matching-size 500 &
 OSRM_PID=$!
+cleanup_osrm() {
+  if [ -n "${OSRM_PID:-}" ] && kill -0 "${OSRM_PID}" 2>/dev/null; then
+    kill "${OSRM_PID}" 2>/dev/null || true
+  fi
+}
+trap cleanup_osrm 0 1 2 15
 
 # Wait for OSRM to become responsive (up to 60s)
 echo "⏳ Waiting for OSRM to initialize..."
@@ -110,17 +117,16 @@ if [ $RETRIES -eq 0 ]; then
   exit 1
 fi
 
-# 3. Apply Prisma database migrations / schema push if DATABASE_URL is configured
-if [ -n "$MAP_DATABASE_URL" ] || [ -n "$DATABASE_URL" ]; then
-  echo "🗄️ Checking database schema..."
-  npx prisma db push --skip-generate || echo "⚠️ Database schema sync skipped or failed (running with available tables)."
-fi
+# 3. Apply checked-in Prisma migrations; a failure must stop startup.
+echo "🗄️ Applying checked-in database migrations..."
+"${SCRIPT_DIR}/migrate.sh"
 
 # 4. Start Node.js Map Service
 PUBLIC_PORT="${PORT:-7860}"
 export PORT="${PUBLIC_PORT}"
 export OSRM_BASE_URL="http://127.0.0.1:${OSRM_PORT}"
 
+trap - 0 1 2 15
 echo "🚀 Starting Open Ethiopia Map API Service on port ${PUBLIC_PORT}..."
 if [ -f "dist/index.js" ]; then
   exec node dist/index.js

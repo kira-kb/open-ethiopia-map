@@ -72,5 +72,6 @@ export class RouteProviderChanged {
     readonly newProvider: string,
     readonly reason: ReplanReason,
     readonly timestamp: Date = new Date(),
+    readonly tenantId?: string,
   ) {}
 }

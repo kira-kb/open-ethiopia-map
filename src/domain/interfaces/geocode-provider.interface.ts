@@ -1,4 +1,4 @@
-import { Coordinates } from "../value-objects";
+import { Coordinates, type CoordinateBoundingBox } from "../value-objects";
 import { Place } from "../entities";
 
 export interface AutocompleteRequest {
@@ -6,6 +6,7 @@ export interface AutocompleteRequest {
   limit?: number;
   lat?: number;
   lng?: number;
+  bbox?: CoordinateBoundingBox;
   city?: string;
   categories?: string;
 }

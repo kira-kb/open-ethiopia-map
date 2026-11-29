@@ -2,11 +2,39 @@ import { ISearchSource, SearchSourceQuery } from "../../domain/interfaces/search
 import { SearchResult } from "../../domain/entities/search-result.entity";
 import { RankingPipeline, RankingPipelineContext } from "../../domain/services/ranking/ranking-pipeline";
 import { ICache, Logger } from "../../domain/interfaces";
+import {
+  coordinateBoundingBoxKey,
+  isWithinCoordinateBoundingBox,
+} from "../../domain/value-objects";
 import { config } from "../../infrastructure/config";
+import { coordinateCacheKey } from "../../infrastructure/utils/geo";
 
 export interface SearchPipelineMeta {
   sources: string[];
   cached: boolean;
+  degraded: boolean;
+  degradedSources: string[];
+  filters?: { categories: string[]; type: string; language?: string; bbox?: string };
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  SavedPlacesSource: "SAVED_PLACES",
+  GazetteerLocationsSource: "GAZETTEER_LOCATIONS",
+  PackManLocationsSource: "PACKMAN_LOCATIONS",
+  RecommendationSource: "RECOMMENDATIONS",
+  ProviderSource: "PROVIDER",
+};
+
+function cacheSegment(value: string): string {
+  // encodeURIComponent leaves `*` intact; escape it so user/tenant values
+  // cannot alter Redis SCAN glob patterns.
+  return encodeURIComponent(value).replace(/\*/g, "%2A");
+}
+
+function sourceLabel(source: ISearchSource): string {
+  const className = source.constructor.name || "UNKNOWN_SOURCE";
+  return SOURCE_LABELS[className]
+    || className.replace("Source", "").replace(/([A-Z])/g, " $1").trim().toUpperCase();
 }
 
 export class SearchPipeline {
@@ -28,25 +56,43 @@ export class SearchPipeline {
       lat: query.lat,
       lng: query.lng,
       city: query.city,
+      categories: (query.categories || []).slice(0, 10),
+      type: query.type || "all",
+      language: query.language,
     };
 
     if (context.normalizedQuery.length < config.search.minQueryLength) {
-      return { results: [], meta: { sources: [], cached: false } };
+      return {
+        results: [],
+        meta: { sources: [], cached: false, degraded: false, degradedSources: [] },
+      };
     }
 
     const sortedSources = [...this.sources].sort((a, b) => b.priority - a.priority);
     const allResults: SearchResult[][] = [];
     const usedSources: string[] = [];
+    const degradedSources: string[] = [];
 
     for (const source of sortedSources) {
+      const label = sourceLabel(source);
       try {
-        const results = await source.search(query);
-        if (results.length > 0) {
-          usedSources.push(source.constructor.name.replace("Source", "").replace(/([A-Z])/g, " $1").trim().toUpperCase());
-        }
+        const sourceResults = await source.search(query);
+        // Defense in depth: every source is also expected to filter by bbox,
+        // but no out-of-area result may survive into ranking or the response.
+        const results = query.bbox
+          ? sourceResults.filter((result) =>
+              isWithinCoordinateBoundingBox(
+                query.bbox,
+                result.latitude,
+                result.longitude,
+              ),
+            )
+          : sourceResults;
+        if (results.length > 0) usedSources.push(label);
         allResults.push(results);
       } catch (err) {
-        this.logger.warn(`Search source failed`, {
+        degradedSources.push(label);
+        this.logger.warn("Search source failed", {
           source: source.constructor.name,
           error: (err as Error).message,
         });
@@ -57,7 +103,18 @@ export class SearchPipeline {
 
     return {
       results,
-      meta: { sources: usedSources, cached: false },
+      meta: {
+        sources: usedSources,
+        cached: false,
+        degraded: degradedSources.length > 0,
+        degradedSources,
+        filters: {
+          categories: context.categories || [],
+          type: context.type || "all",
+          ...(context.language ? { language: context.language } : {}),
+          ...(query.bbox ? { bbox: coordinateBoundingBoxKey(query.bbox) } : {}),
+        },
+      },
     };
   }
 
@@ -65,8 +122,17 @@ export class SearchPipeline {
     results: SearchResult[];
     meta: SearchPipelineMeta;
   }> {
-    const userSegment = query.userId ? `user:${query.userId}:` : "";
-    const cacheKey = `search:${userSegment}autocomplete:${query.query}:${query.limit}:${query.city || ""}:${query.lat?.toFixed(2) || ""}:${query.lng?.toFixed(2) || ""}`;
+    const tenantSegment = cacheSegment(query.tenantId || "default");
+    const userSegment = query.userId ? `user:${cacheSegment(query.userId)}:` : "";
+    const coordinates = query.lat !== undefined && query.lng !== undefined
+      ? coordinateCacheKey(query.lat, query.lng)
+      : "";
+    const bboxKey = coordinateBoundingBoxKey(query.bbox);
+    const bboxSegment = bboxKey ? `bbox:${cacheSegment(bboxKey)}:` : "";
+    const categories = (query.categories || []).slice(0, 10).map(cacheSegment).join(",");
+    const typeSegment = cacheSegment(query.type || "all");
+    const languageSegment = cacheSegment(query.language || "");
+    const cacheKey = `search:${tenantSegment}:${userSegment}autocomplete:${cacheSegment(query.query)}:${query.limit}:${cacheSegment(query.city || "")}:${coordinates}:${bboxSegment}${categories}:${typeSegment}:${languageSegment}`;
 
     const cached = await this.cache.get<{ results: SearchResult[]; meta: SearchPipelineMeta }>(cacheKey);
     if (cached) {
@@ -78,8 +144,8 @@ export class SearchPipeline {
     return result;
   }
 
-  async invalidateUserCachePattern(userId: string): Promise<number> {
-    const pattern = `search:user:${userId}:autocomplete:*`;
+  async invalidateUserCachePattern(tenantId: string, userId: string): Promise<number> {
+    const pattern = `search:${cacheSegment(tenantId)}:user:${cacheSegment(userId)}:autocomplete:*`;
     return this.cache.delPattern(pattern);
   }
 }

@@ -4,19 +4,20 @@ import {
 import { IEventBus, ICache, Logger, IMetricsRegistry } from "../../domain/interfaces";
 import { RouteCreated, RouteCacheHit, RouteCacheMiss } from "../../domain/events";
 import { RouteSession } from "../../domain/entities/route-session.entity";
-import { crypto } from "../../infrastructure/utils/crypto";
+import { Coordinates } from "../../domain/value-objects";
+import { RoutingError } from "../../domain/errors/routing.errors";
+import { buildRouteCacheKey } from "../../infrastructure/utils/route-cache-namespace";
 import { SessionCache } from "../../infrastructure/cache/session.cache";
 import { PlanRouteUseCase } from "./plan-route.use-case";
 
 export interface CreateRouteSessionCommand {
+  tenantId?: string;
   deliveryId: string;
   origin: { lat: number; lng: number };
   destination: { lat: number; lng: number };
   stops?: { lat: number; lng: number }[];
   profile: string;
 }
-
-const ROUTE_CACHE_TTL = 3600;
 
 export class CreateRouteSessionUseCase {
   constructor(
@@ -34,14 +35,32 @@ export class CreateRouteSessionUseCase {
     session: RouteSession;
     cached: boolean;
   }> {
-    const cacheKey = this.buildCacheKey(command);
-    const cachedRoutes = await this.cache.get<any[]>(cacheKey);
+    const tenantId = command.tenantId || "default";
 
-    if (cachedRoutes && cachedRoutes.length > 0) {
-      this.logger.info("Route session cache hit", { cacheKey, deliveryId: command.deliveryId });
-      await this.eventBus.publish(new RouteCacheHit(cacheKey, null, cachedRoutes[0].provider, command.profile));
-      return { session: await this.persistResults(command, cachedRoutes[0], true), cached: true };
+    // A delivery owns exactly one canonical session. Repeated or concurrent
+    // creates must return that session instead of planning/persisting again.
+    const existing = await this.sessionRepo.findSessionByDeliveryId(command.deliveryId, tenantId);
+    if (existing) {
+      this.logger.info("Route session already exists for delivery", {
+        deliveryId: command.deliveryId,
+        sessionId: existing.id,
+        tenantId,
+      });
+      return { session: existing, cached: false };
     }
+
+    const origin = new Coordinates(command.origin.lat, command.origin.lng);
+    const destination = new Coordinates(command.destination.lat, command.destination.lng);
+    const stops = (command.stops || []).map((s) => new Coordinates(s.lat, s.lng));
+    const cacheKey = buildRouteCacheKey({
+      namespace: this.cacheNamespace,
+      origin,
+      destination,
+      stops,
+      profile: command.profile,
+      alternatives: 0,
+      lang: "en",
+    });
 
     const start = Date.now();
     const result = await this.planRoute.execute({
@@ -51,48 +70,45 @@ export class CreateRouteSessionUseCase {
       profile: command.profile,
       alternatives: 0,
       steps: true,
+      tenantId: command.tenantId,
+      deliveryId: command.deliveryId,
     });
     const processingTimeMs = Date.now() - start;
 
     if (!result.routes.length) {
-      throw new Error("No route found");
+      throw new RoutingError("NO_ROUTE", "No route found for this delivery", 404);
     }
 
     const route = result.routes[0];
+    const cached = result.cached;
 
-    await this.cache.set(cacheKey, [{
-      id: crypto.md5(command.deliveryId),
-      geometry: route.geometry,
-      distance: { value: route.distance.inMeters(), unit: "m" },
-      duration: { value: route.duration.inSeconds(), unit: "s" },
-      distanceText: route.distance.toText(),
-      durationText: route.duration.toText(),
-      provider: route.provider,
-      steps: route.steps.map((s) => ({
-        instruction: s.instruction,
-        distance: { value: s.distance.inMeters(), unit: "m" },
-        duration: { value: s.duration.inSeconds(), unit: "s" },
-        type: s.type,
-        modifier: s.modifier,
-      })),
-    }], ROUTE_CACHE_TTL);
+    if (cached) {
+      this.logger.info("Route session cache hit", { cacheKey, deliveryId: command.deliveryId });
+      await this.eventBus.publish(new RouteCacheHit(cacheKey, null, route.provider, command.profile));
+    } else {
+      await this.eventBus.publish(new RouteCacheMiss(cacheKey, route.provider, command.profile));
+    }
 
-    await this.eventBus.publish(new RouteCacheMiss(cacheKey, route.provider, command.profile));
+    const { session, created } = await this.persistResults(
+      command, cacheKey, route, cached, tenantId,
+    );
 
-    const session = await this.persistResults(command, route, false);
+    if (created) {
+      await this.eventBus.publish(new RouteCreated(
+        session.id, command.deliveryId, route.provider, command.profile, cached, processingTimeMs,
+      ));
+    }
 
-    await this.eventBus.publish(new RouteCreated(
-      session.id, command.deliveryId, route.provider, command.profile, false, processingTimeMs,
-    ));
-
-    return { session, cached: false };
+    return { session, cached };
   }
 
   private async persistResults(
     command: CreateRouteSessionCommand,
+    cacheKey: string,
     route: any,
     cacheHit: boolean,
-  ): Promise<RouteSession> {
+    tenantId: string,
+  ): Promise<{ session: RouteSession; created: boolean }> {
     const instructions = (route.steps || []).map((s: any) => ({
       instruction: s.instruction,
       distance: s.distance?.value ?? s.distance,
@@ -101,7 +117,8 @@ export class CreateRouteSessionUseCase {
       modifier: s.modifier,
     }));
 
-    const session = await this.sessionRepo.createSession({
+    const result = await this.sessionRepo.createSession({
+      tenantId,
       deliveryId: command.deliveryId,
       provider: route.provider,
       profile: command.profile,
@@ -113,34 +130,23 @@ export class CreateRouteSessionUseCase {
       durationSeconds: route.duration?.value ?? route.duration,
       geometry: route.geometry,
       instructions: instructions.length ? instructions : null,
-      routeHash: this.buildCacheKey(command),
+      routeHash: cacheKey,
+      cacheHit,
     });
 
     await this.sessionCache.set({
-      id: session.id,
-      deliveryId: session.deliveryId,
-      provider: session.provider,
-      profile: session.profile,
-      distanceMeters: session.distanceMeters,
-      durationSeconds: session.durationSeconds,
-      geometry: session.geometry,
-      instructions: session.instructions,
-      currentRevision: session.currentRevision,
-      status: session.status,
-    });
+      id: result.session.id,
+      deliveryId: result.session.deliveryId,
+      provider: result.session.provider,
+      profile: result.session.profile,
+      distanceMeters: result.session.distanceMeters,
+      durationSeconds: result.session.durationSeconds,
+      geometry: result.session.geometry,
+      instructions: result.session.instructions,
+      currentRevision: result.session.currentRevision,
+      status: result.session.status,
+    }, tenantId);
 
-    return session;
-  }
-
-  private buildCacheKey(command: CreateRouteSessionCommand): string {
-    const parts = [
-      "route",
-      this.cacheNamespace,
-      `${command.origin.lat.toFixed(6)},${command.origin.lng.toFixed(6)}`,
-      `${command.destination.lat.toFixed(6)},${command.destination.lng.toFixed(6)}`,
-      ...(command.stops || []).map((s) => `${s.lat.toFixed(6)},${s.lng.toFixed(6)}`),
-      command.profile,
-    ];
-    return crypto.md5(parts.join("|"));
+    return result;
   }
 }

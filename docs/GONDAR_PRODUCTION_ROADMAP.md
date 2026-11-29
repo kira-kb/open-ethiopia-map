@@ -108,7 +108,7 @@ _Goal: Smooth deployment, verified throughput under load, and live operational v
 
 | Task ID  | Task Description                             | Target File(s)                                      | Owner  |    Status     | Acceptance Criteria                                                                                |
 | -------- | -------------------------------------------- | --------------------------------------------------- | :----: | :-----------: | -------------------------------------------------------------------------------------------------- |
-| **P6.1** | Run load testing (k6 / autocannon)           | `scripts/load-test.js`                              | DevOps | `[ ] Pending` | Sustains $\ge 150\text{ req/sec}$ with $p95 < 80\text{ ms}$ under concurrent routing requests.     |
+| **P6.1** | Run isolated performance harness             | `npm run geo:perf:benchmark`                        | DevOps | `[ ] Pending` | Sustains $\ge 150\text{ req/sec}$ with $p95 < 80\text{ ms}$ on a production-representative isolated target. Default command is dry-run; no k6/autocannon dependency is declared. |
 | **P6.2** | Health check & OSRM probe verification       | `src/presentation/controllers/health.controller.ts` | DevOps | `[ ] Pending` | `/health` accurately monitors Postgres, Redis, and local OSRM process health.                      |
 | **P6.3** | Production Deployment & Volume Configuration | `docker-compose.prod.yml`, deployment docs          | DevOps | `[ ] Pending` | Container boots cleanly in production with persistent volume for OSRM graph and Redis persistence. |
 

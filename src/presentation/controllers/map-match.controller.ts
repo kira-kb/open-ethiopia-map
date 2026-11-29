@@ -23,7 +23,7 @@ export class MapMatchController {
 
       const result = await this.mapMatchUseCase.execute(parsed.data);
       res.status(200).json({
-        success: true,
+        success: result.success,
         data: result,
       });
     } catch (err) {

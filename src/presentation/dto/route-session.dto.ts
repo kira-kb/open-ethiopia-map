@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ProfileSchema } from "./route.dto";
+import { ProfileSchema, StopsSchema } from "./route.dto";
 
 const CoordinateSchema = z.union([
   z.object({
@@ -16,14 +16,14 @@ export const CreateRouteSessionSchema = z.object({
   deliveryId: z.string().min(1),
   origin: CoordinateSchema,
   destination: CoordinateSchema,
-  stops: z.array(CoordinateSchema).optional(),
+  stops: StopsSchema.optional(),
   profile: ProfileSchema,
 });
 
 export const ReplanRouteSessionSchema = z.object({
   origin: CoordinateSchema.optional(),
   destination: CoordinateSchema.optional(),
-  stops: z.array(CoordinateSchema).optional(),
+  stops: StopsSchema.optional(),
   profile: ProfileSchema.optional(),
   reason: z.enum(["DRIVER_REQUEST", "TRAFFIC", "ROAD_CLOSED", "PROVIDER_FAILOVER", "SYSTEM"]).default("DRIVER_REQUEST"),
 });

@@ -3,9 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "sync:agent-skill": "node scripts/sync-agent-skill.mjs",
+    "predev": "npm run sync:agent-skill",
     "dev": "next dev --webpack",
+    "prebuild": "npm run sync:agent-skill",
     "build": "next build --webpack",
-    "start": "next start"
+    "postbuild": "node scripts/postbuild.mjs",
+    "start": "node scripts/serve.mjs"
   },
   "dependencies": {
     "maplibre-gl": "^4.7.1",

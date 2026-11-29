@@ -1,4 +1,3 @@
-import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../../node_modules/.prisma/map-client";
 
 import {
@@ -8,21 +7,20 @@ import {
   SavedPlaceRecord,
 } from "../../domain/interfaces";
 import { Place, PlaceSource, LocationType } from "../../domain/entities";
+import { normalizeCoordinateBoundingBox } from "../../domain/value-objects";
 import { Logger } from "../../domain/interfaces";
 import { config } from "../config";
+import { boundingBox } from "../utils/geo";
+import { getSharedPrismaClient } from "./prisma.factory";
 
 export class PrismaPlaceRepository implements IPlaceRepository {
-  private prisma: PrismaClient;
+  private readonly prisma: PrismaClient;
 
   constructor(
     private readonly logger: Logger,
+    prisma?: PrismaClient,
   ) {
-    const dbUrl = config.database.url;
-    if (!dbUrl) {
-      throw new Error("MAP_DATABASE_URL is not set. Map service requires its own database.");
-    }
-    const adapter = new PrismaPg({ connectionString: dbUrl });
-    this.prisma = new PrismaClient({ adapter });
+    this.prisma = prisma ?? getSharedPrismaClient();
   }
 
   async findById(id: string): Promise<Place | null> {
@@ -32,40 +30,81 @@ export class PrismaPlaceRepository implements IPlaceRepository {
 
   async search(options: SearchOptions): Promise<Place[]> {
     const rawQuery = options.query.trim();
-    const q = rawQuery.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const lowerQuery = rawQuery.toLowerCase();
+    const normalizedQuery = lowerQuery.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
     const limit = Math.min(options.limit || 8, 25);
-    const likePattern = `%${rawQuery}%`;
-    const normLikePattern = `%${q}%`;
+    const params: unknown[] = [
+      `%${lowerQuery}%`,
+      `%${normalizedQuery}%`,
+      normalizedQuery,
+      lowerQuery,
+      `${lowerQuery}%`,
+      `${normalizedQuery}%`,
+    ];
+    const filters: string[] = [];
+
+    // These expressions match the trigram/GIN indexes installed by the
+    // Phase 6 search-index migration.
+    const searchText = `lower(map_concat_ws(' ', COALESCE("displayName", ''), COALESCE("officialName", ''), COALESCE("normalizedName", ''), COALESCE("formattedAddress", ''), COALESCE("subcity", ''), COALESCE("city", ''), COALESCE(map_array_to_string("aliases", ' '), '')))`;
+    const searchVector = `to_tsvector('simple', map_concat_ws(' ', COALESCE("normalizedName", ''), COALESCE("displayName", ''), COALESCE("officialName", ''), COALESCE("subcity", '')))`;
+
+    if (options.city) {
+      const index = params.length + 1;
+      filters.push(`lower(COALESCE("city", '')) = $${index}`);
+      params.push(options.city.toLowerCase());
+    }
+    const categories = (options.categories || []).slice(0, 10).map((value) => value.toLowerCase());
+    if (categories.length > 0) {
+      const index = params.length + 1;
+      filters.push(`lower(COALESCE("category", '')) = ANY($${index}::text[])`);
+      params.push(categories);
+    }
+    const locationTypes = (options.locationTypes || []).slice(0, 10);
+    if (locationTypes.length > 0) {
+      const index = params.length + 1;
+      filters.push(`"locationType" = ANY($${index}::"LocationType"[])`);
+      params.push(locationTypes);
+    }
+    const bbox = normalizeCoordinateBoundingBox(options.bbox);
+    if (bbox) {
+      const minLatIdx = params.length + 1;
+      params.push(bbox.minLatitude);
+      const maxLatIdx = params.length + 1;
+      params.push(bbox.maxLatitude);
+      const minLngIdx = params.length + 1;
+      params.push(bbox.minLongitude);
+      const maxLngIdx = params.length + 1;
+      params.push(bbox.maxLongitude);
+      filters.push(
+        `"latitude" BETWEEN $${minLatIdx} AND $${maxLatIdx} AND "longitude" BETWEEN $${minLngIdx} AND $${maxLngIdx}`,
+      );
+    }
+    const limitIndex = params.length + 1;
+    params.push(limit);
 
     const rows = await this.prisma.$queryRawUnsafe<Record<string, unknown>[]>(
       `SELECT * FROM "Place"
-       WHERE "displayName" ILIKE $1
-          OR "officialName" ILIKE $1
-          OR "normalizedName" ILIKE $2
-          OR "formattedAddress" ILIKE $1
-          OR "subcity" ILIKE $1
-          OR "city" ILIKE $1
-          OR EXISTS (SELECT 1 FROM unnest("aliases") AS a WHERE a ILIKE $1 OR a ILIKE $2)
-          OR to_tsvector('simple', COALESCE("normalizedName", '') || ' ' || COALESCE("displayName", '') || ' ' || COALESCE("officialName", '') || ' ' || COALESCE("subcity", '')) @@ plainto_tsquery('simple', $3)
+       WHERE (${searchText} LIKE $1
+          OR lower(COALESCE("normalizedName", '')) LIKE $2
+          OR ${searchVector} @@ plainto_tsquery('simple', $3))
+         AND COALESCE("category", '') <> 'open_buildings'
+       ${filters.map((filter) => `AND ${filter}`).join("\n       ")}
        ORDER BY
-          CASE 
-            WHEN LOWER(COALESCE("displayName", "officialName", "normalizedName")) = LOWER($4) THEN 0
-            WHEN LOWER("normalizedName") = $3 THEN 0
-            WHEN "displayName" ILIKE $4 || '%' OR "officialName" ILIKE $4 || '%' THEN 1
-            WHEN "normalizedName" ILIKE $3 || '%' THEN 1
-            ELSE 2 
+          CASE
+            WHEN lower(COALESCE("displayName", "officialName", "normalizedName")) = $4 THEN 0
+            WHEN lower("normalizedName") = $3 THEN 0
+            WHEN lower(COALESCE("displayName", '')) LIKE $5
+              OR lower(COALESCE("officialName", '')) LIKE $5 THEN 1
+            WHEN lower(COALESCE("normalizedName", '')) LIKE $6 THEN 1
+            ELSE 2
           END,
           "recommendationConfidence" DESC,
           "confidence" DESC,
           "popularity" DESC,
           "searchCount" DESC,
           "selectionCount" DESC
-       LIMIT $5`,
-      likePattern,
-      normLikePattern,
-      q,
-      rawQuery,
-      limit,
+       LIMIT $${limitIndex}`,
+      ...params,
     );
 
     return rows.map((r) => this.toDomain(r));
@@ -73,12 +112,27 @@ export class PrismaPlaceRepository implements IPlaceRepository {
 
   async findNearby(options: NearbyOptions): Promise<Place[]> {
     const limit = options.limit || 20;
+    const box = boundingBox(
+      options.latitude,
+      options.longitude,
+      options.radiusMeters,
+    );
 
-    let whereClause = "1=1";
-    const params: unknown[] = [options.latitude, options.longitude, options.radiusMeters, limit];
+    let whereClause = `"latitude" BETWEEN $4 AND $5 AND "longitude" BETWEEN $6 AND $7`;
+    const params: unknown[] = [
+      options.latitude,
+      options.longitude,
+      options.radiusMeters,
+      box.minLat,
+      box.maxLat,
+      box.minLng,
+      box.maxLng,
+      limit,
+    ];
 
     if (options.category) {
-      whereClause += ` AND "category" = $5`;
+      const paramIdx = params.length + 1;
+      whereClause += ` AND "category" = $${paramIdx}`;
       params.push(options.category);
     }
 
@@ -103,7 +157,7 @@ export class PrismaPlaceRepository implements IPlaceRepository {
            POWER(SIN(RADIANS("longitude" - $2) / 2), 2)
          ))) <= $3
        ORDER BY distance ASC
-       LIMIT $4`,
+       LIMIT $8`,
       ...params,
     );
 
@@ -115,6 +169,7 @@ export class PrismaPlaceRepository implements IPlaceRepository {
     lng: number,
     radiusMeters = 50,
   ): Promise<Place | null> {
+    const box = boundingBox(lat, lng, radiusMeters);
     const rows = await this.prisma.$queryRawUnsafe<Record<string, unknown>[]>(
       `SELECT *,
          (6371000 * 2 * ASIN(SQRT(
@@ -123,7 +178,9 @@ export class PrismaPlaceRepository implements IPlaceRepository {
            POWER(SIN(RADIANS("longitude" - $2) / 2), 2)
          ))) AS distance
        FROM "Place"
-       WHERE (6371000 * 2 * ASIN(SQRT(
+       WHERE "latitude" BETWEEN $4 AND $5
+         AND "longitude" BETWEEN $6 AND $7
+         AND (6371000 * 2 * ASIN(SQRT(
            POWER(SIN(RADIANS("latitude" - $1) / 2), 2) +
            COS(RADIANS($1)) * COS(RADIANS("latitude")) *
            POWER(SIN(RADIANS("longitude" - $2) / 2), 2)
@@ -133,6 +190,10 @@ export class PrismaPlaceRepository implements IPlaceRepository {
       lat,
       lng,
       radiusMeters,
+      box.minLat,
+      box.maxLat,
+      box.minLng,
+      box.maxLng,
     );
     return rows.length ? this.toDomain(rows[0]) : null;
   }
@@ -225,14 +286,20 @@ export class PrismaPlaceRepository implements IPlaceRepository {
     await this.prisma.place.delete({ where: { id } });
   }
 
-  async findSavedPlaces(userId: string): Promise<SavedPlaceRecord[]> {
+  async findSavedPlaces(
+    tenantId: string,
+    userId: string,
+    pagination?: { limit: number; offset: number },
+  ): Promise<SavedPlaceRecord[]> {
     const rows = await this.prisma.savedPlace.findMany({
-      where: { userId, deletedAt: null },
+      where: { tenantId, userId, deletedAt: null },
       orderBy: { createdAt: "desc" },
+      ...(pagination ? { skip: pagination.offset, take: pagination.limit } : {}),
     });
 
     return rows.map((r) => ({
       id: r.id,
+      tenantId: r.tenantId,
       userId: r.userId,
       label: r.label,
       name: r.name || undefined,
@@ -248,9 +315,16 @@ export class PrismaPlaceRepository implements IPlaceRepository {
     }));
   }
 
+  async countSavedPlaces(tenantId: string, userId: string): Promise<number> {
+    return this.prisma.savedPlace.count({
+      where: { tenantId, userId, deletedAt: null },
+    });
+  }
+
   async saveSavedPlace(record: Omit<SavedPlaceRecord, "id" | "createdAt" | "updatedAt">): Promise<SavedPlaceRecord> {
     const row = await this.prisma.savedPlace.create({
       data: {
+        tenantId: record.tenantId,
         userId: record.userId,
         label: record.label,
         name: record.name,
@@ -266,6 +340,7 @@ export class PrismaPlaceRepository implements IPlaceRepository {
 
     return {
       id: row.id,
+      tenantId: row.tenantId,
       userId: row.userId,
       label: row.label,
       name: row.name || undefined,
@@ -281,9 +356,14 @@ export class PrismaPlaceRepository implements IPlaceRepository {
     };
   }
 
-  async updateSavedPlace(userId: string, placeId: string, data: Partial<Pick<SavedPlaceRecord, "label" | "name" | "address" | "locationType" | "extraDetails" | "city" | "latitude" | "longitude">>): Promise<SavedPlaceRecord> {
-    const row = await this.prisma.savedPlace.update({
-      where: { id: placeId },
+  async updateSavedPlace(
+    tenantId: string,
+    userId: string,
+    placeId: string,
+    data: Partial<Pick<SavedPlaceRecord, "label" | "name" | "address" | "locationType" | "extraDetails" | "city" | "latitude" | "longitude">>,
+  ): Promise<SavedPlaceRecord | null> {
+    const updated = await this.prisma.savedPlace.updateMany({
+      where: { id: placeId, tenantId, userId, deletedAt: null },
       data: {
         ...(data.label !== undefined && { label: data.label }),
         ...(data.name !== undefined && { name: data.name }),
@@ -295,9 +375,16 @@ export class PrismaPlaceRepository implements IPlaceRepository {
         ...(data.extraDetails !== undefined && { extraDetails: data.extraDetails as never }),
       },
     });
+    if (updated.count === 0) return null;
+
+    const row = await this.prisma.savedPlace.findFirst({
+      where: { id: placeId, tenantId, userId, deletedAt: null },
+    });
+    if (!row) return null;
 
     return {
       id: row.id,
+      tenantId: row.tenantId,
       userId: row.userId,
       label: row.label,
       name: row.name || undefined,
@@ -313,9 +400,9 @@ export class PrismaPlaceRepository implements IPlaceRepository {
     };
   }
 
-  async deleteSavedPlace(userId: string, placeId: string): Promise<void> {
+  async deleteSavedPlace(tenantId: string, userId: string, placeId: string): Promise<void> {
     await this.prisma.savedPlace.updateMany({
-      where: { id: placeId, userId },
+      where: { id: placeId, tenantId, userId, deletedAt: null },
       data: { deletedAt: new Date() },
     });
   }
@@ -372,6 +459,7 @@ export class PrismaPlaceRepository implements IPlaceRepository {
       lastEditedAt: row.lastEditedAt ? new Date(row.lastEditedAt as string) : undefined,
       sourceProvider: (row.sourceProvider as string) || undefined,
       metadata: row.metadata ? (row.metadata as Record<string, unknown>) : {},
+      locationId: (row.locationId as string) || undefined,
     });
   }
 
@@ -417,6 +505,7 @@ export class PrismaPlaceRepository implements IPlaceRepository {
       lastEditedAt: place.lastEditedAt || null,
       sourceProvider: place.sourceProvider || null,
       metadata: place.metadata || null,
+      locationId: place.locationId || null,
     };
   }
 }

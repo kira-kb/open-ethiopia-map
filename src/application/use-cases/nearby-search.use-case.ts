@@ -1,6 +1,7 @@
 import { IPlaceRepository, ICache, Logger } from "../../domain/interfaces";
 import { Place } from "../../domain/entities";
 import { config } from "../../infrastructure/config";
+import { coordinateCacheKey } from "../../infrastructure/utils/geo";
 
 export interface NearbySearchQuery {
   lat: number;
@@ -18,9 +19,9 @@ export class NearbySearchUseCase {
   ) {}
 
   async execute(query: NearbySearchQuery): Promise<Place[]> {
-    const radius = query.radius || 500;
+    const radius = Math.min(Math.max(query.radius || 500, 1), config.search.maxNearbyRadius);
     const limit = Math.min(query.limit || 20, 50);
-    const cacheKey = `nearby:${query.lat.toFixed(2)}:${query.lng.toFixed(2)}:${radius}:${query.category || "all"}`;
+    const cacheKey = `nearby:${coordinateCacheKey(query.lat, query.lng)}:${radius}:${query.category || "all"}:${limit}`;
 
     const cached = await this.cache.get<Place[]>(cacheKey);
     if (cached) return cached;

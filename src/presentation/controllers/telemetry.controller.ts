@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from "express";
+import { AuthenticatedRequest } from "../middleware/api-key-auth";
 import { IngestTelemetryUseCase } from "../../application/use-cases/ingest-telemetry.use-case";
 import { DriverTelemetryRequestSchema } from "../dto/telemetry.dto";
 import { Logger } from "../../domain/interfaces";
@@ -21,7 +22,10 @@ export class TelemetryController {
         return;
       }
 
-      const result = await this.ingestTelemetryUseCase.execute(parsed.data);
+      const result = await this.ingestTelemetryUseCase.execute(
+        parsed.data,
+        (req as AuthenticatedRequest).tenantId || "default",
+      );
       res.status(200).json({
         success: true,
         data: result,

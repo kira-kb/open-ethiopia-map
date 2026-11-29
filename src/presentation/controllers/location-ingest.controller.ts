@@ -1,8 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { PrismaClient } from "../../../node_modules/.prisma/map-client";
-import { PrismaPg } from "@prisma/adapter-pg";
 import { Logger, IRecommendationCache } from "../../domain/interfaces";
-import { config } from "../../infrastructure/config";
 import {
   IngestLocationPayloadSchema,
   SingleLocationItem,
@@ -44,19 +42,11 @@ function calculateSimilarity(s1: string, s2: string): number {
 }
 
 export class LocationIngestController {
-  private prisma: PrismaClient;
-
   constructor(
+    private readonly prisma: PrismaClient,
     private readonly logger?: Logger,
     private readonly recommendationCache?: IRecommendationCache,
-  ) {
-    const dbUrl = config.database.url;
-    if (!dbUrl) {
-      throw new Error("MAP_DATABASE_URL is not set for LocationIngestController");
-    }
-    const adapter = new PrismaPg({ connectionString: dbUrl });
-    this.prisma = new PrismaClient({ adapter });
-  }
+  ) {}
 
   async ingest(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 export class DeliveryCompleted {
   constructor(
     readonly placeId: string | undefined,
@@ -7,6 +9,9 @@ export class DeliveryCompleted {
     readonly locationId?: string,
     readonly firstAttempt?: boolean,
     readonly timestamp: Date = new Date(),
+    readonly tenantId?: string,
+    readonly eventId: string = randomUUID(),
+    readonly occurredAt: Date = timestamp,
   ) {}
 }
 
@@ -18,6 +23,9 @@ export class DeliveryAddressCorrected {
     readonly correction: string,
     readonly locationId?: string,
     readonly timestamp: Date = new Date(),
+    readonly tenantId?: string,
+    readonly eventId: string = randomUUID(),
+    readonly occurredAt: Date = timestamp,
   ) {}
 }
 
@@ -29,6 +37,9 @@ export class DeliveryFailedLocation {
     readonly reason: string,
     readonly locationId?: string,
     readonly timestamp: Date = new Date(),
+    readonly tenantId?: string,
+    readonly eventId: string = randomUUID(),
+    readonly occurredAt: Date = timestamp,
   ) {}
 }
 
@@ -40,5 +51,8 @@ export class DeliveryDriverRequestedHelp {
     readonly reason: string,
     readonly locationId?: string,
     readonly timestamp: Date = new Date(),
+    readonly tenantId?: string,
+    readonly eventId: string = randomUUID(),
+    readonly occurredAt: Date = timestamp,
   ) {}
 }

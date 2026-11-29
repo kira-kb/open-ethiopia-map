@@ -37,12 +37,19 @@ export class SearchPerformed {
   ) {}
 }
 
+export interface RoutingEventContext {
+  tenantId?: string;
+  sessionId?: string;
+  deliveryId?: string;
+}
+
 export class ProviderFailed {
   constructor(
     readonly provider: string,
     readonly error: string,
     readonly consecutiveFailures: number,
     readonly timestamp: Date = new Date(),
+    readonly context: RoutingEventContext = {},
   ) {}
 }
 
@@ -82,6 +89,7 @@ export class LocationEnriched {
     readonly finalName: string,
     readonly userId: string | undefined,
     readonly timestamp: Date = new Date(),
+    readonly tenantId?: string,
   ) {}
 }
 

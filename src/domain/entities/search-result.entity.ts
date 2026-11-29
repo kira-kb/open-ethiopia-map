@@ -1,4 +1,4 @@
-export type SearchSource = "SAVED_PLACE" | "PACKMAN" | "RECOMMENDATION" | "PROVIDER";
+export type SearchSource = "SAVED_PLACE" | "PACKMAN" | "GAZETTEER" | "RECOMMENDATION" | "PROVIDER";
 
 export interface SearchResult {
   id: string;
@@ -7,6 +7,11 @@ export interface SearchResult {
   latitude: number;
   longitude: number;
   locationType?: string;
+  category?: string;
+  aliases?: string[];
+  language?: string;
+  matchedName?: string;
+  verified?: boolean;
   source: SearchSource;
   score: number;
   rawScore?: number;

@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { ApiKeyStore } from "../../infrastructure/database/api-key.store";
+import { config } from "../../infrastructure/config";
 
 export interface AdminTokenPayload {
   email: string;
@@ -8,19 +8,56 @@ export interface AdminTokenPayload {
   exp: number;
 }
 
-export class AdminAuthService {
-  private secret: string;
+export interface AdminCredentials {
+  email: string;
+  passwordHash: string;
+  salt: string;
+}
 
-  constructor(
-    private readonly apiKeyStore: ApiKeyStore,
-    secret?: string
-  ) {
-    this.secret = secret || process.env.ADMIN_JWT_SECRET || "ethiopia_map_admin_portal_secret_key_2026";
+export function hashAdminPassword(password: string, salt: string): string {
+  return crypto.pbkdf2Sync(password, salt, 10000, 64, "sha512").toString("hex");
+}
+
+export class AdminAuthService {
+  private readonly secret: string;
+  private readonly credentials: AdminCredentials;
+
+  constructor(credentials?: AdminCredentials, secret?: string) {
+    const authConfig = config.auth;
+    this.credentials = credentials || {
+      email: authConfig.adminEmail,
+      passwordHash: authConfig.adminPasswordHash,
+      salt: authConfig.adminPasswordSalt,
+    };
+
+    const resolvedSecret = secret || authConfig.adminJwtSecret;
+    if (!resolvedSecret) {
+      if (config.server.nodeEnv === "production") {
+        throw new Error("ADMIN_JWT_SECRET is required in production.");
+      }
+      this.secret = crypto.randomBytes(32).toString("hex");
+      return;
+    }
+    this.secret = resolvedSecret;
+  }
+
+  public verifyAdminCredentials(email: string, password: string): boolean {
+    if (!this.credentials.email || !this.credentials.passwordHash || !this.credentials.salt) {
+      return false;
+    }
+    if (email.trim().toLowerCase() !== this.credentials.email.trim().toLowerCase()) {
+      return false;
+    }
+
+    const computedHash = hashAdminPassword(password, this.credentials.salt);
+    const bufA = Buffer.from(computedHash, "hex");
+    const bufB = Buffer.from(this.credentials.passwordHash, "hex");
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
   }
 
   public login(email: string, pass: string): { token: string; user: { email: string; role: string } } | null {
-    const isValid = this.apiKeyStore.verifyAdminCredentials(email, pass);
-    if (!isValid) {
+    if (!this.verifyAdminCredentials(email, pass)) {
       return null;
     }
 
@@ -28,7 +65,7 @@ export class AdminAuthService {
       email: email.trim().toLowerCase(),
       role: "admin",
       iat: Math.floor(Date.now() / 1000),
-      exp: Math.floor(Date.now() / 1000) + 7 * 24 * 3600, // 7 days
+      exp: Math.floor(Date.now() / 1000) + 7 * 24 * 3600,
     };
 
     const payloadStr = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -59,7 +96,6 @@ export class AdminAuthService {
 
     const sigBuf = Buffer.from(signature);
     const expectedBuf = Buffer.from(expectedSignature);
-
     if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
       return null;
     }
@@ -68,9 +104,8 @@ export class AdminAuthService {
       const payload: AdminTokenPayload = JSON.parse(
         Buffer.from(payloadStr, "base64url").toString("utf-8")
       );
-      if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
-        return null;
-      }
+      if (!payload.email || payload.role !== "admin") return null;
+      if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) return null;
       return payload;
     } catch {
       return null;

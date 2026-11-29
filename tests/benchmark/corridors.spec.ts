@@ -43,9 +43,9 @@ describe("Benchmark Ground-Truth Corridors (Addis Ababa + Gondar)", () => {
     });
     const route = result.routes[0];
 
-    // Simulate Monday 8:30 AM Peak
-    const mondayRush = new Date();
-    mondayRush.setHours(8, 30, 0, 0);
+    // Simulate Monday 8:30 AM Peak with a fixed local date; the current date
+    // may be a weekend when the static congestion matrix is inactive.
+    const mondayRush = new Date(2026, 10, 23, 8, 30, 0, 0);
 
     const enhanced = etaEnhancer.enhance(route, RouteProfile.DRIVING, mondayRush);
 

@@ -26,6 +26,7 @@ export class ShoppingMallScraper extends BaseScraper {
         country: "Ethiopia",
         locationType: LocationType.SHOPPING_MALL,
         source: PlaceSource.SCRAPER,
+        sourceProvider: "open-ethiopia-map-curated",
         confidence: 0.5,
       });
     }

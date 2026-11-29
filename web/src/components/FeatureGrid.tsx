@@ -1,119 +1,83 @@
-"use client";
-
 import React from "react";
+import Link from "next/link";
+import { PUBLIC_KEY_PREFIX } from "@/lib/developer-content";
 
-const FEATURES = [
+const SCOPE_ITEMS = [
   {
-    icon: (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-      </svg>
-    ),
-    title: "Zero Config",
-    desc: "Works out of the box with free, unmetered map tiles. No credit card, no account, and zero API keys needed.",
+    label: "Validated coverage",
+    title: "Honest by area",
+    description:
+      "Addis Ababa is the validated named area used in this site's examples. The service does not claim nationwide coverage from these samples.",
+    detail: "Read the scope notes",
+    href: "/docs#quickstart",
   },
   {
-    icon: (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#10b981" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="12" cy="12" r="10" />
-        <path d="M12 2a10 10 0 0 1 0 20z" fill="currentColor" opacity="0.2" />
-      </svg>
-    ),
-    title: "Theme Aware",
-    desc: "Seamlessly switches between Dark, Light, Street, and OSM map styles with standard MapLibre v8 specifications.",
+    label: "Routing",
+    title: "Profiles with clear limits",
+    description:
+      "OSRM is the bundled motorized engine and GraphHopper is the fallback when configured. Cycling and walking use capable providers instead of being remapped to driving.",
+    detail: "See routing parameters",
+    href: "/docs#api-reference",
   },
   {
-    icon: (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z" />
-      </svg>
-    ),
-    title: "Composable",
-    desc: "Build complex logistics, delivery tracking, and map UIs with simple, modular components for React, Next.js, and mobile.",
+    label: "Gazetteer",
+    title: "Records, not polygons",
+    description:
+      "Place details and hierarchy endpoints return verified records and point-to-record administrative evidence. No polygon containment is claimed.",
+    detail: "Inspect gazetteer endpoints",
+    href: "/docs#api-reference",
   },
   {
-    icon: (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <polyline points="16 18 22 12 16 6" />
-        <polyline points="8 6 2 12 8 18" />
-      </svg>
-    ),
-    title: "TypeScript",
-    desc: "Full type safety with comprehensive TypeScript route definitions, GeoJSON schemas, and delivery session interfaces.",
+    label: "Keys",
+    title: "Read and write are separate",
+    description: `Public keys (${PUBLIC_KEY_PREFIX}…) are origin-restricted and may include compute-only route:write for POST /route. Service/admin operations stay on a trusted backend.`,
+    detail: "Review authentication",
+    href: "/docs#quickstart",
   },
   {
-    icon: (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#a855f7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-      </svg>
-    ),
-    title: "Copy & Paste",
-    desc: "Own your code. Drop components directly into your project without heavy SDK dependencies or proprietary lock-in.",
+    label: "Route sessions",
+    title: "Audit-ready where integrated",
+    description:
+      "Delivery-integrated flows can use canonical route sessions with immutable revisions and history. Planned geometry and actual tracking remain separate.",
+    detail: "Open the portal",
+    href: "/portal",
   },
   {
-    icon: (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ec4899" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <polygon points="12 2 2 7 12 12 22 7 12 2" />
-        <polyline points="2 17 12 22 22 17" />
-        <polyline points="2 12 12 17 22 12" />
-      </svg>
-    ),
-    title: "Any Map Style",
-    desc: "Use any MapLibre v8-compatible tiles, or priority self-host your own rendered Ethiopian tiles directly from disk.",
+    label: "Operations",
+    title: "Visible limits and health",
+    description:
+      "Rate limits are applied per tenant and key. Liveness and readiness probes expose process and dependency state without a browser secret.",
+    detail: "Check operational details",
+    href: "/docs#limits-and-errors",
   },
 ];
 
 export function FeatureGrid() {
   return (
-    <section id="features" style={{ maxWidth: "1200px", margin: "0 auto", padding: "3rem 1.5rem 4rem" }}>
-      <div style={{ textAlign: "center", marginBottom: "2.5rem" }}>
-        <h2 style={{ fontSize: "2rem", fontWeight: 700, letterSpacing: "-0.025em", color: "#ffffff" }}>
-          Why Open Ethiopia Map?
-        </h2>
-        <p style={{ color: "var(--muted-foreground)", maxWidth: "560px", margin: "0.5rem auto 0", fontSize: "0.95rem" }}>
-          Built for engineers who want fast, reliable geospatial intelligence without surprise billing or proprietary SDKs.
+    <section className="dev-section" id="scope">
+      <div className="dev-section-head">
+        <div>
+          <span className="dev-eyebrow">Technical scope</span>
+          <h2 className="dev-section-title">What is real today</h2>
+        </div>
+        <p className="dev-section-note">
+          This section describes active contracts only. It avoids apply, import, and coverage claims that the service does
+          not implement here.
         </p>
       </div>
 
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-          gap: "1rem",
-        }}
-      >
-        {FEATURES.map((item, idx) => (
-          <div
-            key={idx}
-            className="bento-card"
-            style={{
-              padding: "1.35rem",
-              background: "linear-gradient(180deg, rgba(17, 24, 39, 0.5) 0%, rgba(9, 9, 11, 0.8) 100%)",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.65rem" }}>
-              <div
-                style={{
-                  width: "36px",
-                  height: "36px",
-                  borderRadius: "8px",
-                  background: "rgba(255, 255, 255, 0.05)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  border: "1px solid var(--border)",
-                }}
-              >
-                {item.icon}
-              </div>
-              <h3 style={{ fontSize: "1rem", fontWeight: 600, color: "#ffffff" }}>
-                {item.title}
-              </h3>
+      <div className="dev-grid dev-grid-3">
+        {SCOPE_ITEMS.map((item) => (
+          <div key={item.title} className="dev-card dev-stack">
+            <div>
+              <span className="dev-label">{item.label}</span>
+              <h3 style={{ fontSize: "0.98rem", fontWeight: 600 }}>{item.title}</h3>
             </div>
-            <p style={{ fontSize: "0.85rem", color: "var(--muted-foreground)", lineHeight: 1.55 }}>
-              {item.desc}
-            </p>
+            <p className="dev-muted">{item.description}</p>
+            <div className="dev-divider" style={{ margin: "auto 0 0" }} />
+            <Link href={item.href} className="dev-button dev-button-quiet" style={{ padding: 0, minHeight: "auto" }}>
+              {item.detail}
+            </Link>
           </div>
         ))}
       </div>

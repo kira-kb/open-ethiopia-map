@@ -2,6 +2,7 @@ import { ISearchSource, SearchSourceQuery } from "../../domain/interfaces/search
 import { SearchResult } from "../../domain/entities/search-result.entity";
 import { IPlaceRepository } from "../../domain/interfaces";
 import { Logger } from "../../domain/interfaces";
+import { isWithinCoordinateBoundingBox } from "../../domain/value-objects";
 
 type MatchField = "label" | "alias" | "address" | "street" | "building" | "landmark";
 
@@ -17,10 +18,16 @@ export class SavedPlacesSource implements ISearchSource {
     if (!query.userId) return [];
 
     try {
-      const savedPlaces = await this.placeRepo.findSavedPlaces(query.userId);
+      const savedPlaces = await this.placeRepo.findSavedPlaces(
+        query.tenantId || "default",
+        query.userId,
+      );
       const q = query.query.toLowerCase();
 
       return savedPlaces
+        .filter((sp) =>
+          isWithinCoordinateBoundingBox(query.bbox, sp.latitude, sp.longitude),
+        )
         .flatMap((sp) => {
           const results: Array<SearchResult & { _matchField?: MatchField }> = [];
 
@@ -31,6 +38,7 @@ export class SavedPlacesSource implements ISearchSource {
             latitude: sp.latitude,
             longitude: sp.longitude,
             locationType: sp.locationType || undefined,
+            matchedName: sp.label,
             source: "SAVED_PLACE" as const,
             score: 1.5,
             rawScore: 1.5,

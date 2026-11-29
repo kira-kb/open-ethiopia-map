@@ -8,8 +8,17 @@ RUN npm install
 
 COPY . ./
 
-ARG NEXT_PUBLIC_MAP_API_URL=http://localhost:7860
+# Empty means same-origin. Set explicitly only for a split-host deployment.
+ARG NEXT_PUBLIC_MAP_API_URL=
 ENV NEXT_PUBLIC_MAP_API_URL=${NEXT_PUBLIC_MAP_API_URL}
+
+# Only an origin-restricted public key may be inlined into the browser bundle.
+ARG NEXT_PUBLIC_MAP_PUBLIC_API_KEY=
+RUN case "${NEXT_PUBLIC_MAP_PUBLIC_API_KEY}" in \
+      ""|pk_live_*) ;; \
+      *) echo "NEXT_PUBLIC_MAP_PUBLIC_API_KEY must be a pk_live_ public key" >&2; exit 1 ;; \
+    esac
+ENV NEXT_PUBLIC_MAP_PUBLIC_API_KEY=${NEXT_PUBLIC_MAP_PUBLIC_API_KEY}
 
 RUN npm run build
 

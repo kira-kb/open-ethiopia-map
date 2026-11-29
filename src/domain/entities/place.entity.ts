@@ -284,6 +284,7 @@ export interface PlaceConstructor {
   lastEditedAt?: Date;
   sourceProvider?: string;
   metadata?: Record<string, unknown>;
+  locationId?: string;
 }
 
 export class Place {
@@ -328,6 +329,7 @@ export class Place {
   readonly lastEditedAt?: Date;
   readonly sourceProvider?: string;
   readonly metadata: Record<string, unknown>;
+  readonly locationId?: string;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 
@@ -373,6 +375,7 @@ export class Place {
     this.lastEditedAt = props.lastEditedAt;
     this.sourceProvider = props.sourceProvider;
     this.metadata = props.metadata || {};
+    this.locationId = props.locationId;
     this.createdAt = new Date();
     this.updatedAt = new Date();
   }
@@ -466,6 +469,7 @@ export class Place {
       lastEditedAt: this.lastEditedAt,
       sourceProvider: this.sourceProvider,
       metadata: this.metadata,
+      locationId: this.locationId,
     };
   }
 }

@@ -12,3 +12,6 @@ export { ScraperController } from "./scraper.controller";
 export { AdminPortalController } from "./admin-portal.controller";
 export { MatrixController } from "./matrix.controller";
 export { DispatchController } from "./dispatch.controller";
+export { PlaceDetailsController } from "./place-details.controller";
+export { GazetteerReportController } from "./gazetteer-report.controller";
+export { MetricsController } from "./metrics.controller";

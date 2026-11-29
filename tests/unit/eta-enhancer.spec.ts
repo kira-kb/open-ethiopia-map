@@ -96,19 +96,33 @@ describe("EtaEnhancer & Rush-Hour Matrix", () => {
     expect(traffic.zoneName).toContain("Gondar Arada Market");
   });
 
-  it("should calibrate pedestrian walking pace to ~4.5 km/h", () => {
-    // 1000m route with generic motor duration
-    const route = createTestRoute(1000, 60, [[38.75, 9.0]]);
-    const enhanced = enhancer.enhance(route, RouteProfile.WALKING);
-    // 1000m / 1.25 m/s = 800 seconds (~13.3 mins)
-    expect(enhanced.route.duration.inSeconds()).toBe(800);
+  it("should preserve provider walking ETAs instead of applying a flat pace", () => {
+    const route = createTestRoute(1000, 900, [[38.75, 9.0]]);
+    const offPeak = new Date(2026, 0, 1, 10, 0, 0);
+    const enhanced = enhancer.enhance(route, RouteProfile.WALKING, offPeak);
+
+    expect(enhanced.route.duration.inSeconds()).toBe(900);
   });
 
-  it("should calibrate cycling pace to ~15 km/h", () => {
-    // 3000m route
-    const route = createTestRoute(3000, 100, [[38.75, 9.0]]);
-    const enhanced = enhancer.enhance(route, RouteProfile.CYCLING);
-    // 3000m / 4.17 m/s = ~720 seconds (~12 mins)
-    expect(enhanced.route.duration.inSeconds()).toBeCloseTo(720, -1);
+  it("should preserve provider cycling ETAs instead of applying a flat pace", () => {
+    const route = createTestRoute(3000, 780, [[38.75, 9.0]]);
+    const offPeak = new Date(2026, 0, 1, 10, 0, 0);
+    const enhanced = enhancer.enhance(route, RouteProfile.CYCLING, offPeak);
+
+    expect(enhanced.route.duration.inSeconds()).toBe(780);
+  });
+
+  it("should not apply motorized rush-hour multipliers to walking or cycling", () => {
+    const saturdayMarketTime = new Date();
+    const day = saturdayMarketTime.getDay();
+    saturdayMarketTime.setDate(saturdayMarketTime.getDate() + ((6 - day + 7) % 7));
+    saturdayMarketTime.setHours(10, 30, 0, 0);
+    const aradaCoords: [number, number][] = [[37.468, 12.608]];
+    expect(getActiveTrafficMultiplier(aradaCoords, saturdayMarketTime).multiplier).toBeGreaterThan(1);
+
+    const route = createTestRoute(1000, 600, aradaCoords);
+
+    expect(enhancer.enhance(route, RouteProfile.WALKING, saturdayMarketTime).route.duration.inSeconds()).toBe(600);
+    expect(enhancer.enhance(route, RouteProfile.CYCLING, saturdayMarketTime).route.duration.inSeconds()).toBe(600);
   });
 });

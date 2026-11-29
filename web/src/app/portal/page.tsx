@@ -1,112 +1,250 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
-import { API_BASE_URL } from "@/lib/api-config";
+import { CodeBlock } from "@/components/dev/CodeBlock";
+import { getEffectiveApiUrl } from "@/lib/api-config";
+import { PUBLIC_KEY_PERMISSIONS, SERVICE_KEY_PERMISSIONS } from "@/lib/developer-content";
+
+const TOKEN_STORAGE_KEY = "ethiopia_map_admin_token";
+
+type PortalRole = "service" | "public";
+type KeyRole = PortalRole | "admin";
+type RoleFilter = "all" | KeyRole;
 
 interface ApiKeyItem {
   id: string;
+  tenantId?: string;
   name: string;
-  key: string;
-  role: "service" | "public" | "admin";
+  keyPrefix?: string;
+  role: KeyRole;
+  permissions?: string[];
   rateLimit: number;
   allowedOrigins?: string[];
   isActive: boolean;
   createdAt: string;
   lastUsedAt?: string | null;
+  expiresAt?: string | null;
+}
+
+const DEFAULT_PERMISSIONS: Record<PortalRole, string[]> = {
+  public: ["search:read", "tiles:read", "route:write", "matrix:read"],
+  service: ["search:read", "tiles:read", "route:write", "matrix:read", "dispatch:write", "session:read", "session:write"],
+};
+
+const PUBLIC_PERMISSION_SET: ReadonlySet<string> = new Set<string>(PUBLIC_KEY_PERMISSIONS);
+const SERVICE_PERMISSION_SET: ReadonlySet<string> = new Set<string>(SERVICE_KEY_PERMISSIONS);
+
+const PERMISSION_GROUPS = [
+  {
+    title: "Browser-Safe Scopes",
+    note: "Allowed for Public and Service keys.",
+    values: PUBLIC_KEY_PERMISSIONS,
+  },
+  {
+    title: "Server-Only Scopes",
+    note: "Available only for Service keys.",
+    values: SERVICE_KEY_PERMISSIONS.filter((permission) => !PUBLIC_PERMISSION_SET.has(permission)),
+  },
+] as const;
+
+function permissionsForRole(role: PortalRole): string[] {
+  return Array.from(role === "public" ? PUBLIC_PERMISSION_SET : SERVICE_PERMISSION_SET);
+}
+
+function formatDate(value?: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function parseList(value: string): string[] {
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function messageFrom(payload: unknown, fallback: string): string {
+  if (typeof payload !== "object" || payload === null) return fallback;
+  const record = payload as Record<string, unknown>;
+  if (typeof record.message === "string" && record.message.trim()) return record.message;
+  if (typeof record.error === "string" && record.error.trim()) return record.error;
+  if (typeof record.error === "object" && record.error !== null) {
+    const nested = record.error as Record<string, unknown>;
+    if (typeof nested.message === "string" && nested.message.trim()) return nested.message;
+  }
+  return fallback;
 }
 
 export default function PortalPage() {
+  const [apiBase, setApiBase] = useState("");
   const [token, setToken] = useState<string | null>(null);
-  const [email, setEmail] = useState("kirubelbewket@gmail.com");
-  const [password, setPassword] = useState("Pass@123");
-  const [loginError, setLoginError] = useState<string | null>(null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
 
-  // Create modal state
-  const [modalOpen, setModalOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
+  const [showCreate, setShowCreate] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
-  const [newKeyRole, setNewKeyRole] = useState<"service" | "public">("service");
+  const [newKeyRole, setNewKeyRole] = useState<PortalRole>("public");
+  const [newKeyTenant, setNewKeyTenant] = useState("default");
+  const [newKeyPermissions, setNewKeyPermissions] = useState<string[]>(DEFAULT_PERMISSIONS.public);
   const [newKeyRate, setNewKeyRate] = useState(600);
   const [newKeyOrigins, setNewKeyOrigins] = useState("*");
+  const [oneTimeSecret, setOneTimeSecret] = useState<string | null>(null);
 
-  const effectiveApiBase = typeof window !== "undefined" && window.location.port === "8084"
-    ? window.location.origin
-    : API_BASE_URL;
+  const base = apiBase.replace(/\/+$/, "");
 
   useEffect(() => {
-    const savedToken = localStorage.getItem("ethiopia_map_admin_token");
-    if (savedToken) {
-      setToken(savedToken);
-      fetchKeys(savedToken);
+    setApiBase(getEffectiveApiUrl());
+
+    const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!savedToken) return;
+    const tokenValue = savedToken;
+
+    setToken(tokenValue);
+    const effectiveBase = getEffectiveApiUrl().replace(/\/+$/, "");
+
+    async function restoreSession() {
+      try {
+        const response = await fetch(`${effectiveBase}/api/v1/admin/auth/me`, {
+          headers: { Authorization: `Bearer ${tokenValue}` },
+        });
+        if (!response.ok) {
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+          setToken(null);
+          return;
+        }
+        await fetchKeys(tokenValue, effectiveBase);
+      } catch {
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        setToken(null);
+      }
     }
+
+    void restoreSession();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function showToast(msg: string) {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg(null), 2500);
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const stats = useMemo(
+    () => ({
+      total: keys.length,
+      active: keys.filter((item) => item.isActive).length,
+      public: keys.filter((item) => item.role === "public").length,
+      service: keys.filter((item) => item.role === "service").length,
+    }),
+    [keys],
+  );
+
+  const filteredKeys = useMemo(() => {
+    const needle = searchQuery.trim().toLowerCase();
+    return keys.filter((item) => {
+      if (roleFilter !== "all" && item.role !== roleFilter) return false;
+      if (!needle) return true;
+      return `${item.name} ${item.keyPrefix ?? ""} ${item.tenantId ?? ""} ${(item.permissions ?? []).join(" ")}`
+        .toLowerCase()
+        .includes(needle);
+    });
+  }, [keys, roleFilter, searchQuery]);
+
+  function notify(message: string) {
+    setToast(message);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4000);
   }
 
-  async function handleLogin(e: React.FormEvent) {
-    e.preventDefault();
-    setLoginError(null);
+  function togglePermission(permission: string) {
+    const allowed = permissionsForRole(newKeyRole);
+    setNewKeyPermissions((current) => {
+      const selected = new Set(current.filter((item) => allowed.includes(item)));
+      if (selected.has(permission)) selected.delete(permission);
+      else if (allowed.includes(permission)) selected.add(permission);
+      return allowed.filter((item) => selected.has(item));
+    });
+  }
+
+  function signOut() {
+    setToken(null);
+    setKeys([]);
+    setAuthError(null);
+    setOneTimeSecret(null);
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+
+  async function fetchKeys(authToken: string, effectiveBase: string) {
+    try {
+      const response = await fetch(`${effectiveBase}/api/v1/admin/api-keys`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (response.status === 401) {
+        signOut();
+        return;
+      }
+      const data = await response.json();
+      if (data.success && Array.isArray(data.keys)) setKeys(data.keys);
+      else setAuthError(messageFrom(data, "Could not load API keys."));
+    } catch {
+      setAuthError("Could not reach the API server. Check the base URL and network access.");
+    }
+  }
+
+  async function handleLogin(event: React.FormEvent) {
+    event.preventDefault();
+    setAuthError(null);
     setLoading(true);
 
     try {
-      const res = await fetch(`${effectiveApiBase}/api/v1/admin/auth/login`, {
+      const response = await fetch(`${base}/api/v1/admin/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
-      if (data.success && data.token) {
-        setToken(data.token);
-        localStorage.setItem("ethiopia_map_admin_token", data.token);
-        fetchKeys(data.token);
-        showToast("Signed in as Admin");
-      } else {
-        setLoginError(data.error || "Invalid email or password");
+      const data = await response.json();
+
+      if (!response.ok || !data.success || !data.token) {
+        setAuthError(messageFrom(data, "Invalid email or password."));
+        return;
       }
+
+      localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
+      setToken(data.token);
+      setPassword("");
+      notify("Signed in to Developer Portal");
+      await fetchKeys(data.token, base);
     } catch {
-      setLoginError("Failed to connect to API Server");
+      setAuthError("Could not reach the API server. Check the base URL and network access.");
     } finally {
       setLoading(false);
     }
   }
 
-  function handleLogout() {
-    setToken(null);
-    localStorage.removeItem("ethiopia_map_admin_token");
-  }
+  async function handleCreateKey(event: React.FormEvent) {
+    event.preventDefault();
+    if (!token || !newKeyName.trim() || newKeyPermissions.length === 0) return;
 
-  async function fetchKeys(authToken: string) {
-    try {
-      const res = await fetch(`${effectiveApiBase}/api/v1/admin/api-keys`, {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (res.status === 401) {
-        handleLogout();
-        return;
-      }
-      const data = await res.json();
-      if (data.success && Array.isArray(data.keys)) {
-        setKeys(data.keys);
-      }
-    } catch (err) {
-      console.error("Failed to load keys", err);
-    }
-  }
-
-  async function handleCreateKey(e: React.FormEvent) {
-    e.preventDefault();
-    if (!token || !newKeyName.trim()) return;
+    setLoading(true);
+    setAuthError(null);
 
     try {
-      const origins = newKeyOrigins.split(",").map((s) => s.trim()).filter(Boolean);
-      const res = await fetch(`${effectiveApiBase}/api/v1/admin/api-keys`, {
+      const response = await fetch(`${base}/api/v1/admin/api-keys`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -114,350 +252,448 @@ export default function PortalPage() {
         },
         body: JSON.stringify({
           name: newKeyName.trim(),
+          tenantId: newKeyTenant.trim() || "default",
           role: newKeyRole,
-          rateLimit: newKeyRate,
-          allowedOrigins: origins.length ? origins : ["*"],
+          permissions: newKeyPermissions,
+          rateLimit: Number(newKeyRate),
+          allowedOrigins: parseList(newKeyOrigins).length ? parseList(newKeyOrigins) : ["*"],
         }),
       });
-      const data = await res.json();
-      if (data.success) {
-        setModalOpen(false);
-        setNewKeyName("");
-        fetchKeys(token);
-        showToast(`Created key: ${data.key.name}`);
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        setAuthError(messageFrom(data, "Could not create the key."));
+        return;
       }
+
+      setOneTimeSecret(typeof data.secret === "string" ? data.secret : null);
+      setNewKeyName("");
+      setShowCreate(false);
+      notify(`Created key: ${data.key?.name || "API Key"}`);
+      await fetchKeys(token, base);
     } catch {
-      alert("Failed to create key");
+      setAuthError("Could not reach the API server.");
+    } finally {
+      setLoading(false);
     }
   }
 
-  async function handleToggleStatus(id: string, currentActive: boolean) {
+  async function handleToggleStatus(item: ApiKeyItem) {
     if (!token) return;
+
     try {
-      await fetch(`${effectiveApiBase}/api/v1/admin/api-keys/${id}`, {
+      const response = await fetch(`${base}/api/v1/admin/api-keys/${encodeURIComponent(item.id)}`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ isActive: !currentActive }),
+        body: JSON.stringify({ isActive: !item.isActive }),
       });
-      fetchKeys(token);
-      showToast(`Key status updated to ${!currentActive ? "Active" : "Disabled"}`);
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        setAuthError(messageFrom(data, "Could not update the key."));
+        return;
+      }
+      notify(item.isActive ? "Key disabled" : "Key enabled");
+      await fetchKeys(token, base);
     } catch {
-      alert("Failed to update status");
+      setAuthError("Could not reach the API server.");
     }
   }
 
-  async function handleDeleteKey(id: string) {
+  async function handleRotateKey(item: ApiKeyItem) {
     if (!token) return;
-    if (!confirm("Are you sure you want to revoke this API key permanently?")) return;
+    if (!window.confirm(`Rotate secret for "${item.name}"? The previous secret stops working immediately.`)) return;
 
     try {
-      await fetch(`${effectiveApiBase}/api/v1/admin/api-keys/${id}`, {
+      const response = await fetch(`${base}/api/v1/admin/api-keys/${encodeURIComponent(item.id)}/rotate`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        setAuthError(messageFrom(data, "Could not rotate the key."));
+        return;
+      }
+      setOneTimeSecret(typeof data.secret === "string" ? data.secret : null);
+      notify("Key secret rotated");
+      await fetchKeys(token, base);
+    } catch {
+      setAuthError("Could not reach the API server.");
+    }
+  }
+
+  async function handleRevokeKey(item: ApiKeyItem) {
+    if (!token) return;
+    if (!window.confirm(`Permanently revoke "${item.name}"? This cannot be undone.`)) return;
+
+    try {
+      const response = await fetch(`${base}/api/v1/admin/api-keys/${encodeURIComponent(item.id)}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` },
       });
-      fetchKeys(token);
-      showToast("API key revoked");
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        setAuthError(messageFrom(data, "Could not revoke the key."));
+        return;
+      }
+      notify("Key revoked");
+      await fetchKeys(token, base);
     } catch {
-      alert("Failed to delete key");
+      setAuthError("Could not reach the API server.");
     }
   }
 
-  function copyToClipboard(str: string) {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(str);
-      showToast("API Key copied to clipboard!");
+  async function copyText(value: string, id: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(id);
+      window.setTimeout(() => setCopied(null), 1400);
+    } catch {
+      setCopied(null);
     }
   }
 
-  const serviceKeysCount = keys.filter((k) => k.role === "service").length;
-  const publicKeysCount = keys.filter((k) => k.role === "public").length;
-
-  return (
-    <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", backgroundColor: "#090d16", color: "#f3f4f6" }}>
-      <Navbar />
-
-      <main style={{ flex: 1, padding: "3rem 1.5rem", maxWidth: "1200px", margin: "0 auto", width: "100%" }}>
-        {!token ? (
-          /* Sign In Screen */
-          <div
-            style={{
-              maxWidth: "440px",
-              margin: "3rem auto",
-              padding: "2.5rem",
-              background: "rgba(22, 28, 45, 0.8)",
-              border: "1px solid rgba(255, 255, 255, 0.08)",
-              borderRadius: "16px",
-              backdropFilter: "blur(20px)",
-              boxShadow: "0 20px 40px rgba(0,0,0,0.5)",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "1.5rem" }}>
-              <div
-                style={{
-                  width: "44px",
-                  height: "44px",
-                  background: "linear-gradient(135deg, #10b981, #065f46)",
-                  borderRadius: "12px",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  boxShadow: "0 0 20px rgba(16, 185, 129, 0.3)",
-                }}
-              >
-                <span style={{ fontSize: "22px" }}>🔑</span>
-              </div>
-              <div>
-                <h2 style={{ fontSize: "1.25rem", fontWeight: 800 }}>Developer Portal</h2>
-                <p style={{ fontSize: "0.825rem", color: "#9ca3af" }}>Sign in to manage API Keys & Scopes</p>
-              </div>
+  if (!token) {
+    return (
+      <div className="dev-page" style={{ display: "flex", flexDirection: "column" }}>
+        <Navbar />
+        <main className="dev-main" style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <div className="dev-card dev-stack" style={{ width: "100%", maxWidth: 440, border: "1px solid var(--border)" }}>
+            <div>
+              <span className="dev-eyebrow">Admin Console</span>
+              <h1 className="dev-title" style={{ fontSize: "1.75rem", marginTop: "0.25rem" }}>Developer Portal</h1>
+              <p className="dev-muted" style={{ marginTop: "0.35rem" }}>
+                Sign in with your admin credentials to create, rotate, and scope API keys.
+              </p>
             </div>
 
-            <form onSubmit={handleLogin}>
-              <div style={{ marginBottom: "1.25rem" }}>
-                <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 600, marginBottom: "0.4rem" }}>
-                  Email Address
-                </label>
+            <form onSubmit={handleLogin} className="dev-stack">
+              <div>
+                <label className="dev-label" htmlFor="portal-email">Admin Email</label>
                 <input
+                  id="portal-email"
+                  className="dev-input"
                   type="email"
+                  autoComplete="username"
+                  placeholder="admin@example.com"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(event) => setEmail(event.target.value)}
                   required
-                  style={{
-                    width: "100%",
-                    padding: "0.75rem 1rem",
-                    background: "rgba(0,0,0,0.3)",
-                    border: "1px solid rgba(255,255,255,0.1)",
-                    borderRadius: "8px",
-                    color: "#fff",
-                    fontSize: "0.9rem",
-                  }}
                 />
               </div>
-
-              <div style={{ marginBottom: "1.5rem" }}>
-                <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 600, marginBottom: "0.4rem" }}>
-                  Password
-                </label>
+              <div>
+                <label className="dev-label" htmlFor="portal-password">Password</label>
                 <input
+                  id="portal-password"
+                  className="dev-input"
                   type="password"
+                  autoComplete="current-password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(event) => setPassword(event.target.value)}
                   required
-                  style={{
-                    width: "100%",
-                    padding: "0.75rem 1rem",
-                    background: "rgba(0,0,0,0.3)",
-                    border: "1px solid rgba(255,255,255,0.1)",
-                    borderRadius: "8px",
-                    color: "#fff",
-                    fontSize: "0.9rem",
-                  }}
                 />
               </div>
-
-              {loginError && (
-                <div style={{ color: "#ef4444", fontSize: "0.85rem", marginBottom: "1rem" }}>
-                  {loginError}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loading}
-                style={{
-                  width: "100%",
-                  padding: "0.75rem",
-                  background: "#10b981",
-                  color: "#064e3b",
-                  fontWeight: 700,
-                  fontSize: "0.95rem",
-                  borderRadius: "8px",
-                  border: "none",
-                  cursor: "pointer",
-                }}
-              >
-                {loading ? "Authenticating..." : "Sign In to Portal"}
+              {authError ? <div className="dev-error">{authError}</div> : null}
+              <button type="submit" className="dev-button" disabled={loading}>
+                {loading ? "Signing in…" : "Sign in"}
               </button>
             </form>
+
+            <div className="dev-divider" style={{ margin: "0.25rem 0" }} />
+            <div className="dev-inline" style={{ justifyContent: "space-between" }}>
+              <span className="dev-muted" style={{ fontSize: "0.75rem" }}>
+                Server: <code>{base || "same origin"}</code>
+              </span>
+              <Link href="/docs#auth" className="dev-link">Auth Docs →</Link>
+            </div>
           </div>
-        ) : (
-          /* Dashboard Screen */
-          <div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "2rem" }}>
+        </main>
+        <Footer />
+        {toast ? <div className="dev-note dev-toast" role="status">{toast}</div> : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="dev-page" style={{ display: "flex", flexDirection: "column" }}>
+      <Navbar />
+      <main className="dev-main" style={{ flex: 1 }}>
+        {/* Header */}
+        <header className="dev-heading" style={{ marginBottom: "1.5rem" }}>
+          <div className="dev-inline" style={{ justifyContent: "space-between", alignItems: "flex-end" }}>
+            <div>
+              <span className="dev-eyebrow">Admin Console</span>
+              <h1 className="dev-title">API Keys &amp; Access</h1>
+            </div>
+            <div className="dev-inline">
+              <button
+                type="button"
+                className="dev-button"
+                onClick={() => {
+                  setShowCreate((prev) => !prev);
+                  setOneTimeSecret(null);
+                }}
+              >
+                {showCreate ? "Cancel" : "+ Create API Key"}
+              </button>
+              <button type="button" className="dev-button dev-button-secondary" onClick={signOut}>
+                Sign out
+              </button>
+            </div>
+          </div>
+          <p className="dev-lede">
+            Issue origin-restricted browser keys (<code>pk_live_…</code>) and server-side service keys (<code>sk_live_…</code>).
+            Secrets are shown once on creation or rotation.
+          </p>
+        </header>
+
+        {/* Summary KPI Strip */}
+        <div className="dev-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", marginBottom: "1.5rem" }}>
+          <div className="dev-card">
+            <div className="dev-summary-label">Total Keys</div>
+            <div className="dev-summary-value" style={{ fontSize: "1.4rem" }}>{stats.total}</div>
+          </div>
+          <div className="dev-card">
+            <div className="dev-summary-label">Active</div>
+            <div className="dev-summary-value dev-status-ok" style={{ fontSize: "1.4rem" }}>{stats.active}</div>
+          </div>
+          <div className="dev-card">
+            <div className="dev-summary-label">Public (Browser)</div>
+            <div className="dev-summary-value" style={{ fontSize: "1.4rem" }}>{stats.public}</div>
+          </div>
+          <div className="dev-card">
+            <div className="dev-summary-label">Service (Backend)</div>
+            <div className="dev-summary-value" style={{ fontSize: "1.4rem" }}>{stats.service}</div>
+          </div>
+        </div>
+
+        {authError ? <div className="dev-error" style={{ marginBottom: "1.25rem" }}>{authError}</div> : null}
+
+        {/* One-Time Secret Banner */}
+        {oneTimeSecret ? (
+          <div className="dev-card dev-stack" style={{ marginBottom: "1.5rem", border: "1px solid rgba(16, 185, 129, 0.45)" }}>
+            <div className="dev-inline" style={{ justifyContent: "space-between" }}>
               <div>
-                <h1 style={{ fontSize: "1.75rem", fontWeight: 800 }}>Open Ethiopia Map — API Key Portal</h1>
-                <p style={{ color: "#9ca3af", fontSize: "0.9rem" }}>Canonical Spatial Authority & API Credential Governance</p>
+                <span className="dev-eyebrow" style={{ color: "#34d399" }}>Save This Secret Now</span>
+                <p className="dev-muted" style={{ margin: "0.2rem 0 0" }}>
+                  Copy this key now. For security, it will never be shown again.
+                </p>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
-                <div
-                  style={{
-                    background: "rgba(255,255,255,0.05)",
-                    border: "1px solid rgba(255,255,255,0.1)",
-                    padding: "0.4rem 1rem",
-                    borderRadius: "9999px",
-                    fontSize: "0.85rem",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                  }}
-                >
-                  <span style={{ width: "8px", height: "8px", background: "#10b981", borderRadius: "50%" }}></span>
-                  <span>kirubelbewket@gmail.com</span>
-                </div>
-                <button
-                  onClick={handleLogout}
-                  style={{
-                    padding: "0.4rem 0.9rem",
-                    background: "rgba(255,255,255,0.06)",
-                    border: "1px solid rgba(255,255,255,0.1)",
-                    borderRadius: "8px",
-                    color: "#f3f4f6",
-                    fontSize: "0.85rem",
-                    cursor: "pointer",
-                  }}
-                >
-                  Sign Out
+              <div className="dev-inline">
+                <button type="button" className="dev-button" onClick={() => void copyText(oneTimeSecret, "secret")}>
+                  {copied === "secret" ? "Copied Secret" : "Copy Secret"}
+                </button>
+                <button type="button" className="dev-button dev-button-quiet" onClick={() => setOneTimeSecret(null)}>
+                  Dismiss
                 </button>
               </div>
             </div>
+            <CodeBlock code={oneTimeSecret} label="One-Time API Key Secret" compact />
+          </div>
+        ) : null}
 
-            {/* Metrics */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "1.25rem", marginBottom: "2rem" }}>
-              <div style={{ background: "rgba(22,28,45,0.75)", border: "1px solid rgba(255,255,255,0.08)", padding: "1.5rem", borderRadius: "12px" }}>
-                <div style={{ fontSize: "0.85rem", color: "#9ca3af", marginBottom: "0.5rem" }}>Total Provisioned Keys</div>
-                <div style={{ fontSize: "1.75rem", fontWeight: 800 }}>{keys.length}</div>
-              </div>
-              <div style={{ background: "rgba(22,28,45,0.75)", border: "1px solid rgba(255,255,255,0.08)", padding: "1.5rem", borderRadius: "12px" }}>
-                <div style={{ fontSize: "0.85rem", color: "#9ca3af", marginBottom: "0.5rem" }}>Backend Service Keys (sk_live)</div>
-                <div style={{ fontSize: "1.75rem", fontWeight: 800, color: "#34d399" }}>{serviceKeysCount}</div>
-              </div>
-              <div style={{ background: "rgba(22,28,45,0.75)", border: "1px solid rgba(255,255,255,0.08)", padding: "1.5rem", borderRadius: "12px" }}>
-                <div style={{ fontSize: "0.85rem", color: "#9ca3af", marginBottom: "0.5rem" }}>Frontend Public Keys (pk_live)</div>
-                <div style={{ fontSize: "1.75rem", fontWeight: 800, color: "#60a5fa" }}>{publicKeysCount}</div>
-              </div>
+        {/* Create Key Form Drawer */}
+        {showCreate ? (
+          <section className="dev-card dev-stack" style={{ marginBottom: "1.5rem", border: "1px solid var(--border)" }}>
+            <div className="dev-inline" style={{ justifyContent: "space-between" }}>
+              <h2 className="dev-section-title">Create New API Key</h2>
+              <button type="button" className="dev-copy" onClick={() => setShowCreate(false)}>Close</button>
             </div>
 
-            {/* Key List Header */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
-              <h2 style={{ fontSize: "1.2rem", fontWeight: 700 }}>Active Client & Microservice Keys</h2>
-              <button
-                onClick={() => setModalOpen(true)}
-                style={{
-                  background: "#10b981",
-                  color: "#064e3b",
-                  fontWeight: 700,
-                  fontSize: "0.85rem",
-                  padding: "0.5rem 1rem",
-                  borderRadius: "8px",
-                  border: "none",
-                  cursor: "pointer",
-                }}
+            <form onSubmit={handleCreateKey} className="dev-stack">
+              <div className="dev-grid dev-grid-2" style={{ gap: "0.85rem" }}>
+                <div>
+                  <label className="dev-label" htmlFor="new-key-name">Key Name *</label>
+                  <input
+                    id="new-key-name"
+                    className="dev-input"
+                    value={newKeyName}
+                    onChange={(event) => setNewKeyName(event.target.value)}
+                    placeholder="e.g. Web Map Client or Dispatch Backend"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="dev-label" htmlFor="new-key-role">Key Type</label>
+                  <select
+                    id="new-key-role"
+                    className="dev-select"
+                    value={newKeyRole}
+                    onChange={(event) => {
+                      const role = event.target.value as PortalRole;
+                      setNewKeyRole(role);
+                      setNewKeyPermissions([...DEFAULT_PERMISSIONS[role]]);
+                    }}
+                  >
+                    <option value="public">Public (Browser-safe pk_live_)</option>
+                    <option value="service">Service (Backend-only sk_live_)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="dev-label" htmlFor="new-key-tenant">Tenant ID</label>
+                  <input
+                    id="new-key-tenant"
+                    className="dev-input"
+                    value={newKeyTenant}
+                    onChange={(event) => setNewKeyTenant(event.target.value)}
+                    placeholder="default"
+                  />
+                </div>
+
+                <div>
+                  <label className="dev-label" htmlFor="new-key-rate">Rate Limit (req/min)</label>
+                  <input
+                    id="new-key-rate"
+                    className="dev-input"
+                    type="number"
+                    min={1}
+                    value={newKeyRate}
+                    onChange={(event) => setNewKeyRate(Number(event.target.value))}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="dev-label" htmlFor="new-key-origins">Allowed Origins (comma-separated)</label>
+                <input
+                  id="new-key-origins"
+                  className="dev-input"
+                  value={newKeyOrigins}
+                  onChange={(event) => setNewKeyOrigins(event.target.value)}
+                  placeholder="* or https://app.example.com, http://localhost:3000"
+                />
+              </div>
+
+              <div className="dev-stack" style={{ gap: "0.5rem" }}>
+                <span className="dev-label">Permissions</span>
+                <div className="dev-permission-groups">
+                  {PERMISSION_GROUPS.map((group) => (
+                    <div key={group.title} className="dev-permission-group">
+                      <span className="dev-label" style={{ marginBottom: 0 }}>{group.title}</span>
+                      <span className="dev-muted" style={{ fontSize: "0.74rem" }}>{group.note}</span>
+                      <div className="dev-permission-options">
+                        {group.values.map((permission) => {
+                          const disabled = newKeyRole === "public" && !PUBLIC_PERMISSION_SET.has(permission);
+                          return (
+                            <label key={permission} className="dev-permission-option" data-disabled={disabled}>
+                              <input
+                                type="checkbox"
+                                checked={newKeyPermissions.includes(permission)}
+                                disabled={disabled}
+                                onChange={() => togglePermission(permission)}
+                              />
+                              <code>{permission}</code>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="dev-inline" style={{ justifyContent: "flex-end" }}>
+                <button type="button" className="dev-button dev-button-secondary" onClick={() => setShowCreate(false)}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="dev-button"
+                  disabled={loading || !newKeyName.trim() || newKeyPermissions.length === 0}
+                >
+                  {loading ? "Creating…" : "Create API Key"}
+                </button>
+              </div>
+            </form>
+          </section>
+        ) : null}
+
+        {/* Filter Bar + Key Inventory */}
+        <section className="dev-stack">
+          <div className="dev-filter-bar" style={{ marginBottom: 0 }}>
+            <label className="dev-filter-field">
+              <span className="dev-label">Search keys</span>
+              <input
+                className="dev-input"
+                type="search"
+                placeholder="Search by name, prefix, tenant, or scope…"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+              />
+            </label>
+            <label className="dev-filter-field dev-filter-field-select">
+              <span className="dev-label">Role</span>
+              <select
+                className="dev-select"
+                value={roleFilter}
+                onChange={(event) => setRoleFilter(event.target.value as RoleFilter)}
               >
-                + Generate New Key
-              </button>
-            </div>
+                <option value="all">All roles</option>
+                <option value="public">Public</option>
+                <option value="service">Service</option>
+                <option value="admin">Admin</option>
+              </select>
+            </label>
+            <span className="dev-tag dev-filter-count">
+              {filteredKeys.length} of {keys.length} keys
+            </span>
+          </div>
 
-            {/* Keys Table */}
-            <div style={{ background: "rgba(22,28,45,0.75)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "12px", overflow: "hidden" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
+          <div className="dev-card" style={{ overflowX: "auto", padding: 0, border: "1px solid var(--border)" }}>
+            {filteredKeys.length ? (
+              <table className="dev-table">
                 <thead>
-                  <tr style={{ background: "rgba(0,0,0,0.25)", borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
-                    <th style={{ padding: "0.9rem 1.2rem", fontSize: "0.75rem", textTransform: "uppercase", color: "#9ca3af" }}>Project / Name</th>
-                    <th style={{ padding: "0.9rem 1.2rem", fontSize: "0.75rem", textTransform: "uppercase", color: "#9ca3af" }}>Scope</th>
-                    <th style={{ padding: "0.9rem 1.2rem", fontSize: "0.75rem", textTransform: "uppercase", color: "#9ca3af" }}>API Key</th>
-                    <th style={{ padding: "0.9rem 1.2rem", fontSize: "0.75rem", textTransform: "uppercase", color: "#9ca3af" }}>Rate Limit</th>
-                    <th style={{ padding: "0.9rem 1.2rem", fontSize: "0.75rem", textTransform: "uppercase", color: "#9ca3af" }}>Status</th>
-                    <th style={{ padding: "0.9rem 1.2rem", fontSize: "0.75rem", textTransform: "uppercase", color: "#9ca3af" }}>Actions</th>
+                  <tr>
+                    <th>Name &amp; Tenant</th>
+                    <th>Key Prefix</th>
+                    <th>Role</th>
+                    <th>Scopes</th>
+                    <th>Limit</th>
+                    <th>Origins</th>
+                    <th>Status</th>
+                    <th>Created</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {keys.map((k) => (
-                    <tr key={k.id} style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
-                      <td style={{ padding: "1rem 1.2rem" }}>
-                        <div style={{ fontWeight: 700 }}>{k.name}</div>
-                        <div style={{ fontSize: "0.75rem", color: "#9ca3af" }}>{new Date(k.createdAt).toLocaleDateString()}</div>
+                  {filteredKeys.map((item) => (
+                    <tr key={item.id}>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{item.name}</div>
+                        <div className="dev-muted" style={{ fontSize: "0.72rem" }}>{item.tenantId || "default"}</div>
                       </td>
-                      <td style={{ padding: "1rem 1.2rem" }}>
-                        <span
-                          style={{
-                            padding: "3px 8px",
-                            borderRadius: "9999px",
-                            fontSize: "0.75rem",
-                            fontWeight: 700,
-                            background: k.role === "service" ? "rgba(16,185,129,0.15)" : "rgba(59,130,246,0.15)",
-                            color: k.role === "service" ? "#34d399" : "#60a5fa",
-                          }}
-                        >
-                          {k.role.toUpperCase()}
+                      <td><code>{item.keyPrefix || "—"}</code></td>
+                      <td>
+                        <span className={`dev-access dev-access-${item.role === "public" ? "public" : item.role === "service" ? "service" : "admin"}`}>
+                          {item.role}
                         </span>
                       </td>
-                      <td style={{ padding: "1rem 1.2rem" }}>
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", background: "rgba(0,0,0,0.35)", padding: "4px 8px", borderRadius: "6px" }}>
-                          <span style={{ fontFamily: "monospace", fontSize: "0.85rem" }}>
-                            {k.key.substring(0, 14)}••••••••
-                          </span>
-                          <button
-                            onClick={() => copyToClipboard(k.key)}
-                            style={{
-                              background: "rgba(255,255,255,0.08)",
-                              border: "none",
-                              color: "#fff",
-                              padding: "2px 6px",
-                              borderRadius: "4px",
-                              fontSize: "0.75rem",
-                              cursor: "pointer",
-                            }}
-                          >
-                            Copy
-                          </button>
-                        </div>
+                      <td className="dev-muted" style={{ maxWidth: 240 }}>
+                        {(item.permissions ?? []).join(", ") || "—"}
                       </td>
-                      <td style={{ padding: "1rem 1.2rem", fontSize: "0.85rem" }}>{k.rateLimit} req/min</td>
-                      <td style={{ padding: "1rem 1.2rem" }}>
-                        <span
-                          style={{
-                            padding: "3px 8px",
-                            borderRadius: "9999px",
-                            fontSize: "0.75rem",
-                            fontWeight: 700,
-                            background: k.isActive ? "rgba(16,185,129,0.1)" : "rgba(239,68,68,0.1)",
-                            color: k.isActive ? "#10b981" : "#ef4444",
-                          }}
-                        >
-                          {k.isActive ? "Active" : "Disabled"}
+                      <td>{item.rateLimit}/m</td>
+                      <td className="dev-muted" style={{ maxWidth: 180 }}>
+                        {(item.allowedOrigins ?? []).join(", ") || "*"}
+                      </td>
+                      <td>
+                        <span className={item.isActive ? "dev-status-ok" : "dev-status-warn"}>
+                          {item.isActive ? "Active" : "Disabled"}
                         </span>
                       </td>
-                      <td style={{ padding: "1rem 1.2rem" }}>
-                        <div style={{ display: "flex", gap: "6px" }}>
-                          <button
-                            onClick={() => handleToggleStatus(k.id, k.isActive)}
-                            style={{
-                              padding: "4px 8px",
-                              background: "rgba(255,255,255,0.06)",
-                              border: "1px solid rgba(255,255,255,0.1)",
-                              borderRadius: "6px",
-                              color: "#fff",
-                              fontSize: "0.75rem",
-                              cursor: "pointer",
-                            }}
-                          >
-                            {k.isActive ? "Disable" : "Enable"}
+                      <td className="dev-muted">{formatDate(item.createdAt)}</td>
+                      <td>
+                        <div className="dev-inline" style={{ flexWrap: "nowrap" }}>
+                          <button type="button" className="dev-copy" onClick={() => void handleToggleStatus(item)}>
+                            {item.isActive ? "Disable" : "Enable"}
                           </button>
-                          <button
-                            onClick={() => handleDeleteKey(k.id)}
-                            style={{
-                              padding: "4px 8px",
-                              background: "rgba(239,68,68,0.15)",
-                              border: "1px solid rgba(239,68,68,0.3)",
-                              borderRadius: "6px",
-                              color: "#ef4444",
-                              fontSize: "0.75rem",
-                              cursor: "pointer",
-                            }}
-                          >
+                          <button type="button" className="dev-copy" onClick={() => void handleRotateKey(item)}>
+                            Rotate
+                          </button>
+                          <button type="button" className="dev-copy" onClick={() => void handleRevokeKey(item)}>
                             Revoke
                           </button>
                         </div>
@@ -466,158 +702,16 @@ export default function PortalPage() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            ) : (
+              <div className="dev-empty">
+                {keys.length ? "No keys match your search." : "No API keys yet. Click \"+ Create API Key\" to issue one."}
+              </div>
+            )}
           </div>
-        )}
-
-        {/* Create Modal */}
-        {modalOpen && (
-          <div
-            style={{
-              position: "fixed",
-              inset: 0,
-              background: "rgba(0,0,0,0.7)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              zIndex: 100,
-              backdropFilter: "blur(6px)",
-            }}
-          >
-            <div
-              style={{
-                background: "#131b2e",
-                border: "1px solid rgba(255,255,255,0.1)",
-                borderRadius: "16px",
-                padding: "2rem",
-                maxWidth: "500px",
-                width: "100%",
-              }}
-            >
-              <h3 style={{ fontSize: "1.25rem", fontWeight: 700, marginBottom: "0.5rem" }}>Generate New API Key</h3>
-              <p style={{ fontSize: "0.85rem", color: "#9ca3af", marginBottom: "1.5rem" }}>
-                Select whether this key is for Backend microservices (Ride/Delivery) or Mobile/Web MapLibre apps.
-              </p>
-
-              <form onSubmit={handleCreateKey}>
-                <div style={{ marginBottom: "1rem" }}>
-                  <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 600, marginBottom: "0.3rem" }}>
-                    Project / Application Name
-                  </label>
-                  <input
-                    type="text"
-                    value={newKeyName}
-                    onChange={(e) => setNewKeyName(e.target.value)}
-                    placeholder="e.g. Addis Ababa Bajaj Fleet"
-                    required
-                    style={{
-                      width: "100%",
-                      padding: "0.6rem 0.8rem",
-                      background: "rgba(0,0,0,0.3)",
-                      border: "1px solid rgba(255,255,255,0.1)",
-                      borderRadius: "8px",
-                      color: "#fff",
-                    }}
-                  />
-                </div>
-
-                <div style={{ marginBottom: "1rem" }}>
-                  <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 600, marginBottom: "0.3rem" }}>
-                    Security Scope / Type
-                  </label>
-                  <select
-                    value={newKeyRole}
-                    onChange={(e) => setNewKeyRole(e.target.value as any)}
-                    style={{
-                      width: "100%",
-                      padding: "0.6rem 0.8rem",
-                      background: "#111827",
-                      border: "1px solid rgba(255,255,255,0.1)",
-                      borderRadius: "8px",
-                      color: "#fff",
-                    }}
-                  >
-                    <option value="service">Service (Backend: Full Routing, Telemetry & Sessions)</option>
-                    <option value="public">Public (Frontend: Read-only Vector Tiles & Autocomplete)</option>
-                  </select>
-                </div>
-
-                <div style={{ marginBottom: "1.5rem" }}>
-                  <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 600, marginBottom: "0.3rem" }}>
-                    Rate Limit (Requests per min)
-                  </label>
-                  <input
-                    type="number"
-                    value={newKeyRate}
-                    onChange={(e) => setNewKeyRate(parseInt(e.target.value, 10))}
-                    style={{
-                      width: "100%",
-                      padding: "0.6rem 0.8rem",
-                      background: "rgba(0,0,0,0.3)",
-                      border: "1px solid rgba(255,255,255,0.1)",
-                      borderRadius: "8px",
-                      color: "#fff",
-                    }}
-                  />
-                </div>
-
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen(false)}
-                    style={{
-                      padding: "0.6rem 1rem",
-                      background: "rgba(255,255,255,0.06)",
-                      border: "1px solid rgba(255,255,255,0.1)",
-                      borderRadius: "8px",
-                      color: "#fff",
-                      cursor: "pointer",
-                    }}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    style={{
-                      padding: "0.6rem 1.2rem",
-                      background: "#10b981",
-                      border: "none",
-                      borderRadius: "8px",
-                      color: "#064e3b",
-                      fontWeight: 700,
-                      cursor: "pointer",
-                    }}
-                  >
-                    Create Key
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
-        {/* Toast */}
-        {toastMsg && (
-          <div
-            style={{
-              position: "fixed",
-              bottom: "24px",
-              right: "24px",
-              background: "#10b981",
-              color: "#064e3b",
-              fontWeight: 700,
-              padding: "10px 18px",
-              borderRadius: "8px",
-              boxShadow: "0 8px 24px rgba(16, 185, 129, 0.4)",
-              zIndex: 200,
-            }}
-          >
-            {toastMsg}
-          </div>
-        )}
+        </section>
       </main>
-
       <Footer />
+      {toast ? <div className="dev-note dev-toast" role="status">{toast}</div> : null}
     </div>
   );
 }
