@@ -1,4 +1,4 @@
-# Multi-stage production build for Open Ethiopia Map Web Showcase & Playground
+# Multi-stage production build for Habesha Maps Web Showcase & Playground
 FROM node:20-bookworm-slim AS builder
 
 WORKDIR /app

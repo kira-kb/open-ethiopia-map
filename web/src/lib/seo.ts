@@ -9,11 +9,11 @@ import type { Metadata } from "next";
  */
 
 export const SITE_URL = "https://open-ethiopia-map.vercel.app";
-export const SITE_NAME = "Open Ethiopia Map";
+export const SITE_NAME = "Habesha Maps";
 
 export const SITE_SEO = {
   name: SITE_NAME,
-  title: "Open Ethiopia Map — Ethiopia Map & Routing API",
+  title: "Habesha Maps — Ethiopia Map & Routing API",
   description:
     "Build Ethiopia location flows with place search, reverse geocoding, nearby lookup, road routing, and delivery route sessions. Honest Addis-validated data.",
   shortDescription:
@@ -55,7 +55,7 @@ export const PAGE_SEO = {
   docs: {
     title: "API Reference & Integration Guides",
     description:
-      "Explore the full Open Ethiopia Map contract: authentication, place search, routing profiles, route sessions, rate limits, errors, and examples.",
+      "Explore the full Habesha Maps contract: authentication, place search, routing profiles, route sessions, rate limits, errors, and examples.",
     path: "/docs",
     keywords: [
       "Ethiopia API reference",

@@ -1,6 +1,6 @@
-# Open Ethiopia Map — Agent Integration Skill
+# Habesha Maps — Agent Integration Skill
 
-> **Purpose.** Give an AI coding agent everything needed to integrate a client application with Open Ethiopia Map without reverse-engineering this repository. This file is the canonical copyable skill. The web docs and playground expose the same text through a copy button.
+> **Purpose.** Give an AI coding agent everything needed to integrate a client application with Habesha Maps without reverse-engineering this repository. This file is the canonical copyable skill. The web docs and playground expose the same text through a copy button.
 
 > **Scope.** Only endpoints that exist in `src/presentation/router.ts` and its wired controllers are documented here. Examples show real request fields and real response shapes. Items that are planned, unsupported, or outside this service are called out explicitly.
 
@@ -8,7 +8,7 @@
 
 ## 1. Project overview
 
-Open Ethiopia Map is a standalone Express/TypeScript service that acts as the canonical routing, geocoding, place-search, and map-tile authority for Ethiopia. It is consumed by customer apps, driver apps, and backend services. It uses PostgreSQL for canonical data, Redis for cache/streams, OSRM and GraphHopper for routing, Photon for provider geocoding, and MapLibre-compatible self-hosted tiles.
+Habesha Maps is a standalone Express/TypeScript service that acts as the canonical routing, geocoding, place-search, and map-tile authority for Ethiopia. It is consumed by customer apps, driver apps, and backend services. It uses PostgreSQL for canonical data, Redis for cache/streams, OSRM and GraphHopper for routing, Photon for provider geocoding, and self-hosted vector and raster map tiles.
 
 ### 1.1 Supported capabilities
 
@@ -1357,7 +1357,7 @@ onUnmounted(() => map?.remove());
 
 ## 7. Complete agent instructions
 
-When integrating Open Ethiopia Map into another application:
+When integrating Habesha Maps into another application:
 
 1. **Discover endpoints.** Read `src/presentation/router.ts` first. Treat controller response mappers and wired use cases as authoritative over comments, DTO interfaces, and older docs. Use this skill for the request/response contract, then verify against the router and controller if the repository version may differ.
 2. **Classify access.** Decide whether the caller is browser, trusted backend, or admin. Use a public `pk_live_` key only for search, tiles, compute-only route, and compute-only matrix. Move dispatch, session, telemetry, map-match, saved-place, enrichment, ingest, and admin calls to a server.

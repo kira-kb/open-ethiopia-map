@@ -95,7 +95,7 @@ describe("TileController (Self-Hosted Vector & Cached Raster Tiles)", () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers["content-type"]).toContain("application/json");
     expect(res.body.version).toBe(8);
-    expect(res.body.name).toBe("Open Ethiopia Map - Dark");
+    expect(res.body.name).toBe("Habesha Maps - Dark");
     expect(res.body.sources).toBeDefined();
     expect(res.body.layers).toBeDefined();
     expect(res.headers["cache-control"]).toBeDefined();

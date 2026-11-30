@@ -133,7 +133,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(port, () => {
-  console.log(`▲ Open Ethiopia Map Web (static export)`);
+  console.log(`▲ Habesha Maps Web (static export)`);
   console.log(`- Local:   http://localhost:${port}`);
   console.log(`- Proxy:   /api/*, /health*, /metrics -> ${upstreamUrl.origin}`);
 });

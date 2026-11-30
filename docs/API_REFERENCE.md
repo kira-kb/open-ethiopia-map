@@ -1,4 +1,4 @@
-# 🇪🇹 Open Ethiopia Map & Spatial Engine — API Reference Manual
+# 🇪🇹 Habesha Maps & Spatial Engine — API Reference Manual
 > **Version**: 1.0.0 • **Protocol**: HTTP/1.1 REST • **Encoding**: UTF-8 • **Format**: JSON / Protobuf (Vector Tiles)  
 > **Service Ports**: `8084` (Node.js API) • `7860` (Standalone Container Port)
 > **Routing Profiles**: `driving` (`car`), `bajaj` (`tuktuk`), `motorcycle` (`moto`) on the motorized graph; `cycling` (`bike`) and `walking` (`foot`) require a profile-capable provider such as GraphHopper.

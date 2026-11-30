@@ -19,9 +19,14 @@ export const metadata: Metadata = {
   applicationName: SITE_NAME,
   category: "Ethiopia maps and routing",
   keywords: [...SITE_SEO.keywords],
-  authors: [{ name: "Open Ethiopia Map Contributors" }],
-  creator: "Open Ethiopia Map Contributors",
-  publisher: "Open Ethiopia Map Contributors",
+  authors: [{ name: "Habesha Maps Contributors" }],
+  creator: "Habesha Maps Contributors",
+  publisher: "Habesha Maps Contributors",
+  icons: {
+    icon: [{ url: "/logo.png", type: "image/png" }],
+    shortcut: ["/logo.png"],
+    apple: [{ url: "/logo.png", type: "image/png" }],
+  },
   alternates: { canonical: "/" },
   openGraph: {
     title: SITE_SEO.title,

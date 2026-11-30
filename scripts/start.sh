@@ -2,7 +2,7 @@
 set -e
 
 echo "=========================================================="
-echo "🇪🇹 Open Ethiopia Map & Routing Platform"
+echo "🇪🇹 Habesha Maps & Routing Platform"
 echo "=========================================================="
 
 DATA_DIR="${DATA_DIR:-/data}"
@@ -127,7 +127,7 @@ export PORT="${PUBLIC_PORT}"
 export OSRM_BASE_URL="http://127.0.0.1:${OSRM_PORT}"
 
 trap - 0 1 2 15
-echo "🚀 Starting Open Ethiopia Map API Service on port ${PUBLIC_PORT}..."
+echo "🚀 Starting Habesha Maps API Service on port ${PUBLIC_PORT}..."
 if [ -f "dist/index.js" ]; then
   exec node dist/index.js
 elif [ -f "dist/src/index.js" ]; then

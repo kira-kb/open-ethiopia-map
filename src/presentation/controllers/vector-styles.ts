@@ -228,7 +228,7 @@ export function generateVectorStyle(options: StyleOptions): any {
 
   return {
     version: 8,
-    name: `Open Ethiopia Map - ${style.charAt(0).toUpperCase() + style.slice(1)}`,
+    name: `Habesha Maps - ${style.charAt(0).toUpperCase() + style.slice(1)}`,
     metadata: {
       "openethiopiamap:version": "2.0.0",
       "openethiopiamap:style": style,
@@ -242,7 +242,7 @@ export function generateVectorStyle(options: StyleOptions): any {
         tiles: [`${baseUrl}/api/v1/map/tiles/vector/{z}/{x}/{y}.mvt`],
         minzoom: 0,
         maxzoom: 14,
-        attribution: "Open Ethiopia Map",
+        attribution: "Habesha Maps",
       },
     },
     // Versioned query defeats browser/CDN caches of the old empty glyph stacks.

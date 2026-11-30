@@ -79,7 +79,7 @@ const GUIDES: Array<{ id: GuideId; label: string; eyebrow: string; title: string
     label: "6. Code Examples",
     eyebrow: "Recipes",
     title: "Framework Integration Examples",
-    subtitle: "Ready-to-use snippets for integrating Open Ethiopia Map.",
+    subtitle: "Ready-to-use snippets for integrating Habesha Maps.",
   },
 ];
 

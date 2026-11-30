@@ -24,7 +24,7 @@ export function Hero() {
             Ship location flows with real Addis Ababa data
           </h1>
           <p className="dev-lede">
-            Open Ethiopia Map provides place search, reverse geocoding, nearby lookup, road routing, delivery route
+            Habesha Maps provides place search, reverse geocoding, nearby lookup, road routing, delivery route
             sessions, and bilingual map layers. Addis Ababa is the validated named area used throughout this site;
             these examples are not a nationwide coverage claim.
           </p>

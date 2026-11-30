@@ -21,11 +21,13 @@ export function Footer() {
                 fontWeight: 600,
               }}
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--ring)" strokeWidth="2.2">
-                <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
-                <circle cx="12" cy="10" r="3" />
-              </svg>
-              Open Ethiopia Map
+              <img
+                src="/logo.png"
+                alt=""
+                aria-hidden="true"
+                style={{ display: "block", height: "1.25rem", width: "auto" }}
+              />
+              Habesha Maps
             </Link>
             <p className="dev-muted" style={{ maxWidth: "420px" }}>
               A developer-facing map and routing service. Examples use Addis Ababa, the validated named area for this
@@ -80,7 +82,7 @@ export function Footer() {
           }}
         >
           <span className="dev-muted">
-            © {new Date().getFullYear()} Open Ethiopia Map. Released under the MIT License.
+            © {new Date().getFullYear()} Habesha Maps. Released under the MIT License.
           </span>
           <span className="dev-muted">Keys are managed in the portal. No service keys are embedded in browser builds.</span>
         </div>

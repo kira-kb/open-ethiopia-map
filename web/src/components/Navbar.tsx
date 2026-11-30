@@ -65,20 +65,13 @@ export function Navbar() {
               letterSpacing: "-0.015em",
             }}
           >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="#38bdf8"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
-              <circle cx="12" cy="10" r="3" />
-            </svg>
-            <span>Open Ethiopia Map</span>
+            <img
+              src="/logo.png"
+              alt=""
+              aria-hidden="true"
+              style={{ display: "block", height: "1.4rem", width: "auto" }}
+            />
+            <span>Habesha Maps</span>
           </Link>
 
           {/* Vertical Separator */}

@@ -1,6 +1,6 @@
-# Contributing to Open Ethiopia Map & Routing Engine
+# Contributing to Habesha Maps & Routing Engine
 
-Thank you for your interest in contributing to the **Open Ethiopia Map** project! 🇪🇹
+Thank you for your interest in contributing to the **Habesha Maps** project! 🇪🇹
 
 Our goal is to provide Ethiopia with a resilient, open-source, and free mapping and navigation infrastructure.
 

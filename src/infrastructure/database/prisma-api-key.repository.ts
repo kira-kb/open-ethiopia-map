@@ -195,21 +195,33 @@ export class PrismaApiKeyRepository implements IApiKeyRepository {
   }
 
   async recordUsage(id: string, context: RecordUsageContext): Promise<void> {
-    const row = await this.prisma.apiKey.update({
-      where: { id },
+    // Usage tracking must never span multiple statements. A serverless function
+    // can be frozen right after the response is sent, and an open transaction
+    // (for example Prisma's nested update + insert) would stay idle in
+    // transaction and keep the API key row locked. Insert the usage row as a
+    // single autocommit statement instead.
+    await this.prisma.apiKeyUsage.create({
       data: {
-        lastUsedAt: new Date(),
-        usages: {
-          create: {
-            tenantId: context.tenantId || "default",
-            method: context.method,
-            path: context.path,
-            statusCode: context.statusCode ?? null,
-          },
-        },
+        apiKeyId: id,
+        tenantId: context.tenantId || "default",
+        method: context.method,
+        path: context.path,
+        statusCode: context.statusCode ?? null,
       },
     });
-    void row;
+
+    // Refresh lastUsedAt at most once per five minutes. updateMany is one
+    // autocommit UPDATE, so it cannot leave a transaction open.
+    const staleBefore = new Date(Date.now() - 5 * 60 * 1000);
+    void this.prisma.apiKey
+      .updateMany({
+        where: {
+          id,
+          OR: [{ lastUsedAt: null }, { lastUsedAt: { lt: staleBefore } }],
+        },
+        data: { lastUsedAt: new Date() },
+      })
+      .catch(() => undefined);
   }
 
   private async audit(input: {

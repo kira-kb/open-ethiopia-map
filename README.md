@@ -1,4 +1,4 @@
-# 🇪🇹 Open Ethiopia Map & Routing Engine
+# 🇪🇹 Habesha Maps & Routing Engine
 
 An open-source **Map, Routing, Directions & Geocoding Suite** built specifically for Ethiopia.
 

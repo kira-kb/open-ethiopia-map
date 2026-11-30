@@ -54,7 +54,7 @@ export function createRouter(
       return;
     }
     res.json({
-      name: "Open Ethiopia Map & Routing Platform",
+      name: "Habesha Maps & Routing Platform",
       version: "1.0.0",
       status: "operational",
       description: "Canonical routing, geospatial intelligence, and map tile authority for Ethiopia.",

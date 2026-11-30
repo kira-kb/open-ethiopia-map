@@ -23,6 +23,7 @@ export function createSharedPoolOptions() {
     idleTimeoutMillis: config.database.pool.idleTimeoutMs,
     connectionTimeoutMillis: config.database.pool.connectionTimeoutMs,
     statement_timeout: config.database.statementTimeoutMs,
+    idle_in_transaction_session_timeout: config.database.idleTransactionTimeoutMs,
   };
 }
 

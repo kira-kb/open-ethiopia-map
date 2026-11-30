@@ -3955,3 +3955,78 @@ The backend update route now validates and forwards `permissions` using the same
 - No new endpoint, invented field, browser-embedded service/admin key, Google key/content/request, or dataset change was introduced.
 - The Express fallback portal was not used for this live-path change; it remains a fallback only when `web/out/portal.html` is absent.
 - No commit or push was made, and existing unrelated dirty working-tree changes were preserved.
+
+---
+
+## Habesha Maps rebrand, favicon, and map logo control (2026-11-30)
+
+### Status
+
+User-facing branding now reads **Habesha Maps** across the Next.js web app, backend JSON/portal responses, style names, startup banners, README/CONTRIBUTING/API reference, license attribution, and the canonical agent skill. The existing `web/public/logo.png` is served as the favicon and used as the bottom-left map logo. MapLibre's compact attribution control was removed from `DeveloperMap`, and the basemap toggle moved from bottom-left to bottom-right so the logo occupies the bottom-left corner.
+
+Real infrastructure identifiers were intentionally kept: the `https://open-ethiopia-map.vercel.app` domain, `kira-kb/open-ethiopia-map` repository, Vercel project `open-ethiopia-map-nufk`, package/docker names, env vars, backup/systemd paths, and `openethiopiamap:*` style metadata.
+
+### Production evidence
+
+- Deployment: `dpl_FLax7wtowHJmXb7SBR2ECNmXHBUT`, URL `https://open-ethiopia-map.vercel.app`.
+- Live `/` HTML includes `<link rel="icon" href="/logo.png" type="image/png"/>`, `<link rel="shortcut icon" href="/logo.png"/>`, `<link rel="apple-touch-icon" href="/logo.png" type="image/png"/>`, and visible `Habesha Maps` text.
+- Live `/logo.png` returned HTTP 200, `content-type: image/png`, 534,932 bytes.
+- The live playground chunk `/_next/static/chunks/42-8ddbfbd225ca1cea.js` contains `dev-map-logo` and no `new ...AttributionControl` binding.
+
+### Verification evidence
+
+- Web `npm run build` passed; static export copied `logo.png` to `web/out/logo.png` and emitted the icon tags above.
+- Root `npm test` passed: **51 files / 467/467 tests** after updating the tile-style name assertion.
+- Root and web `npx tsc --noEmit` passed.
+- `node web/scripts/sync-agent-skill.mjs --check` reported `Agent skill generated files are current.`
+- `git diff --check` passed.
+
+### Boundaries confirmed
+
+- No service/admin secret or new key was embedded in the browser build.
+- No commit or push was made, and unrelated dirty working-tree changes were preserved.
+- Historical phase-planning docs and real infra identifiers were left unchanged.
+
+### Refinement — plain map logo and navbar logo (2026-11-30)
+
+- The bottom-left map logo is now a plain `<img>` with no padding, background, border, shadow, blur, or hover state, and `pointer-events: none`, so it is not clickable/tappable.
+- The navbar and footer brand icons now use `/logo.png` instead of the old pin SVG.
+- Deployment: `https://open-ethiopia-map-nufk-a3ocvvwpz-kiras-projects-29957c51.vercel.app` (production alias `https://open-ethiopia-map.vercel.app`).
+- Live `/` HTML contains the navbar `<img src="/logo.png" ...>` and the map `dev-map-logo` image. Live CSS `/_next/static/css/43f696cc2c8b7b32.css` declares `.dev-map-logo{...object-fit:contain;pointer-events:none}` with no background or padding.
+- Web `npm run build`, web `npx tsc --noEmit`, root `npm test` (51 files / 467/467), and `git diff --check` passed. No commit or push was made.
+
+---
+
+## API-key create/edit 500 incident — stuck idle transaction and usage-write fix (2026-11-30)
+
+### Status
+
+Production returned HTTP 500 for admin API-key create and edit, and the structured logs showed `canceling statement due to statement timeout` on the `PUT /api/v1/admin/api-keys/:id` path. Reads (`GET`) were healthy while writes blocked, so the cause was a held row lock rather than controller logic.
+
+### Root cause
+
+- `ApiKeyService`/repository usage tracking ran after the response finished (`res.on("finish")`) and used a multi-statement Prisma transaction (nested `ApiKey.lastUsedAt` update + `ApiKeyUsage` insert).
+- On Vercel the function can be frozen immediately after the response, leaving that transaction `idle in transaction` and holding locks on the `ApiKey` row.
+- Live diagnosis through a temporary, token-guarded maintenance route found PID `1464` (`prisma_migration`) `idle in transaction` for 396 s, still holding `BEGIN`. That session blocked every subsequent `ApiKey` write until `statement_timeout` (30 s) cancelled the statement.
+- Terminating that session cleared the lock; a write probe on key `cmx30r9a20000t19kkv2ap9id` then completed in 60–194 ms.
+
+### Fix
+
+- `src/infrastructure/database/prisma-api-key.repository.ts` — `recordUsage` now inserts `ApiKeyUsage` as a single autocommit statement and refreshes `lastUsedAt` with a throttled (max once per 5 minutes) single `updateMany`, so no multi-statement transaction can be frozen mid-flight.
+- `src/infrastructure/database/prisma.factory.ts` — the shared `pg.Pool` sets `idle_in_transaction_session_timeout`, so any leaked transaction is auto-terminated instead of holding locks indefinitely.
+- `src/infrastructure/config/index.ts` — new `MAP_DATABASE_IDLE_TRANSACTION_TIMEOUT_MS` (default `30000`, clamped 1000–300000).
+- The temporary `/api/v1/maintenance/db` diagnostics route, its `getSharedPgPool` import, its local token file, and the `MAP_DIAG_TOKEN` production variable were removed after verification.
+
+### Production evidence
+
+- Deployment: `dpl_C1nfio1rCbqhghzmVbFdoUvTRtDo`, alias `https://open-ethiopia-map.vercel.app`.
+- After the fix, repeated public authenticated requests (`GET /api/v1/map/autocomplete`, `GET /api/v1/map/styles/dark.json`) produced **no** `Failed to record API key usage` warnings and **no** `statement timeout` log lines.
+- `/health/ready` reported `postgres: healthy`; `/api/v1/admin/api-keys` returns the expected `401 Admin authentication required` instead of a write-timeout 500.
+- The removed diagnostics route now returns `Cannot GET /api/v1/maintenance/db`.
+
+### Verification evidence
+
+- Root `npm test` passed: **51 files / 467/467 tests** after removing the diagnostics code.
+- Root `npx tsc --noEmit` passed.
+- `git diff --check` passed.
+- No commit or push was made, and unrelated dirty working-tree changes were preserved.

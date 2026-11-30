@@ -237,7 +237,8 @@ export class AdminPortalController {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Open Ethiopia Map — API Key Portal</title>
+  <title>Habesha Maps — API Key Portal</title>
+  <link rel="icon" type="image/png" href="/logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -592,7 +593,7 @@ export class AdminPortalController {
     <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 24px;">
       <div class="logo-badge"><svg viewBox="0 0 24 24"><path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/></svg></div>
       <div>
-        <h2 style="font-size: 18px; font-weight: 800;">Open Ethiopia Map</h2>
+        <h2 style="font-size: 18px; font-weight: 800;">Habesha Maps</h2>
         <p style="font-size: 12px; color: var(--text-muted);">API Key & Developer Portal</p>
       </div>
     </div>
@@ -619,7 +620,7 @@ export class AdminPortalController {
           <svg viewBox="0 0 24 24"><path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/></svg>
         </div>
         <div>
-          <h1>Open Ethiopia Map Portal</h1>
+          <h1>Habesha Maps Portal</h1>
           <p>National Spatial Authority & API Key Governance</p>
         </div>
       </div>
@@ -1068,7 +1069,8 @@ map.addSource('ethiopia-streets', {<br>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Open Ethiopia Map — API Playground</title>
+  <title>Habesha Maps — API Playground</title>
+  <link rel="icon" type="image/png" href="/logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1201,7 +1203,7 @@ map.addSource('ethiopia-streets', {<br>
       <div class="brand">
         <div class="logo-badge">⚡</div>
         <div>
-          <h1>Open Ethiopia Map — API Playground</h1>
+          <h1>Habesha Maps — API Playground</h1>
           <p>Interactive Spatial Request & Benchmark Console</p>
         </div>
       </div>

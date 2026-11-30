@@ -58,7 +58,7 @@ function isSatelliteStyleUrl(styleUrl: string): boolean {
 function makeSatelliteStyle(tileUrl: string): any {
   return {
     version: 8,
-    name: "Open Ethiopia Map - Satellite imagery",
+    name: "Habesha Maps - Satellite imagery",
     sources: {
       satellite: {
         type: "raster",
@@ -209,7 +209,6 @@ export function DeveloperMap({
         mapRef.current = map;
         libRef.current = maplibregl;
         setMapReady(true);
-        map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
         map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
         map.on("load", () => {
           if (!cancelled) setStyleReady(true);
@@ -590,6 +589,7 @@ export function DeveloperMap({
         style={{ minHeight }}
         aria-label="Map preview centered on Addis Ababa"
       />
+      <img src="/logo.png" alt="Habesha Maps" className="dev-map-logo" />
       {showBasemapToggle ? (
         <div className="dev-map-basemap" role="group" aria-label="Basemap">
           <span className="dev-map-basemap-label">Basemap</span>

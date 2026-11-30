@@ -1,5 +1,5 @@
 # ==============================================================================
-# Open Ethiopia Map & Routing Platform - Standalone Production Dockerfile
+# Habesha Maps & Routing Platform - Standalone Production Dockerfile
 # Combines:
 #   1. OSRM C++ Routing Engine (Ethiopia Road Network)
 #   2. Node.js 20 Map Service (Autocomplete, Geocoding, Places, Saved Locations)

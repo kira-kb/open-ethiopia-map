@@ -105,6 +105,12 @@ export const config = {
     url: env("MAP_DATABASE_URL", "") || env("DATABASE_URL", ""),
     neonUrl: env("MAP_DATABASE_URL_UNPOOLED", "") || env("DATABASE_URL_UNPOOLED", ""),
     statementTimeoutMs: envClampedInt("MAP_DATABASE_STATEMENT_TIMEOUT_MS", 30000, 1000, 60000),
+    idleTransactionTimeoutMs: envClampedInt(
+      "MAP_DATABASE_IDLE_TRANSACTION_TIMEOUT_MS",
+      30000,
+      1000,
+      300000,
+    ),
     pool: {
       maxConnections: envClampedInt("MAP_DATABASE_POOL_MAX", 10, 1, 100),
       idleTimeoutMs: envClampedInt("MAP_DATABASE_POOL_IDLE_TIMEOUT_MS", 30000, 1000, 600000),

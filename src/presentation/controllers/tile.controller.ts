@@ -261,7 +261,7 @@ export class TileController {
           response = await fetch(targetUrl, {
             signal: controller.signal,
             headers: {
-              "User-Agent": "OpenEthiopiaMap/1.0 (https://open-ethiopia-map-isf6.vercel.app)",
+              "User-Agent": "HabeshaMaps/1.0 (https://open-ethiopia-map-isf6.vercel.app)",
               Accept: "image/png,image/jpeg",
             },
           });
@@ -457,7 +457,7 @@ export class TileController {
 
       const styleSpec = {
         version: 8,
-        name: `Open Ethiopia Map - ${style.charAt(0).toUpperCase() + style.slice(1)}`,
+        name: `Habesha Maps - ${style.charAt(0).toUpperCase() + style.slice(1)}`,
         metadata: {
           "openethiopiamap:version": "1.0.0",
           "openethiopiamap:style": style,
@@ -468,7 +468,7 @@ export class TileController {
             type: "raster",
             tiles: [`${baseUrl}/api/v1/map/tiles/${style}/{z}/{x}/{y}.png`],
             tileSize: 256,
-            attribution: "Open Ethiopia Map",
+            attribution: "Habesha Maps",
             minzoom: 0,
             maxzoom: 19,
           },

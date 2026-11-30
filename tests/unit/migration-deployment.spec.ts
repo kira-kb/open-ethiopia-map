@@ -144,7 +144,7 @@ describe("Batch 7 — fail-closed migration deployment", () => {
     expect(startScript).not.toMatch(/"\$\{SCRIPT_DIR\}\/migrate\.sh"\s*\|\|/);
     expect(startScript).toContain("trap cleanup_osrm 0 1 2 15");
     expect(startScript.indexOf("migrate.sh")).toBeLessThan(
-      startScript.indexOf("Starting Open Ethiopia Map API Service"),
+      startScript.indexOf("Starting Habesha Maps API Service"),
     );
   });
 

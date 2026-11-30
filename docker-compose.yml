@@ -1,7 +1,7 @@
 name: open-ethiopia-map
 
 services:
-  # Standalone Open Ethiopia Map & Routing Engine (All-in-One: OSRM C++ + Node.js Map Service + Web App)
+  # Standalone Habesha Maps & Routing Engine (All-in-One: OSRM C++ + Node.js Map Service + Web App)
   map-server:
     build:
       context: .
