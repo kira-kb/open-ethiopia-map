@@ -11,7 +11,13 @@ export function Navbar() {
   useEffect(() => {
     async function checkHealth() {
       try {
-        const res = await fetch(`${getEffectiveApiUrl()}/health/ready`, { method: "GET" });
+        // The badge reports API liveness, not dependency readiness. Optional
+        // dependencies such as Redis and route providers are reported by
+        // /health/ready without taking the API offline.
+        const res = await fetch(`${getEffectiveApiUrl()}/health/live`, {
+          method: "GET",
+          cache: "no-store",
+        });
         if (res.ok) setApiStatus("online");
         else setApiStatus("offline");
       } catch {
@@ -131,6 +137,7 @@ export function Navbar() {
           {/* Service Status Badge */}
           <div
             className="badge-pill"
+            title="API liveness. Optional dependency status is reported by /health/ready."
             style={{
               borderColor: apiStatus === "online" ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)",
               color: apiStatus === "checking"

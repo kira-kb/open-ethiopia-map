@@ -135,6 +135,96 @@ function namedNodePbf(options: { malformedLastNode?: boolean } = {}): Buffer {
   ]);
 }
 
+function operatorAtmNodePbf(): Buffer {
+  const granularity = 100;
+  const toUnits = (degrees: number): number => Math.round((degrees * 1_000_000_000) / granularity);
+  const strings = [
+    "",
+    "amenity",
+    "atm",
+    "operator",
+    "CBE",
+    "operator:am",
+    "የኢትዮጵያ ንግድ ባንክ",
+  ];
+  const stringTable = bytesField(
+    1,
+    Buffer.concat(strings.map((value) => bytesField(1, Buffer.from(value, "utf8")))),
+  );
+  const denseNodes = Buffer.concat([
+    packedField(1, [zigzagEncode(1)]),
+    packedField(8, [zigzagEncode(toUnits(9.0))]),
+    packedField(9, [zigzagEncode(toUnits(38.75))]),
+    packedField(10, [1, 2, 3, 4, 5, 6, 0]),
+  ]);
+  const primitiveGroup = bytesField(2, bytesField(2, denseNodes));
+  const primitiveBlock = Buffer.concat([
+    stringTable,
+    primitiveGroup,
+    varintField(17, granularity),
+    varintField(19, 0),
+    varintField(20, 0),
+  ]);
+  const headerBlock = Buffer.concat([
+    bytesField(4, Buffer.from("OsmSchema-V0.6", "utf8")),
+    bytesField(4, Buffer.from("DenseNodes", "utf8")),
+  ]);
+
+  return Buffer.concat([
+    pbfBlock("OSMHeader", bytesField(3, zlib.deflateSync(headerBlock))),
+    pbfBlock("OSMData", bytesField(3, zlib.deflateSync(primitiveBlock))),
+  ]);
+}
+
+function taggedNodePbf(tags: Record<string, string>): Buffer {
+  const granularity = 100;
+  const toUnits = (degrees: number): number => Math.round((degrees * 1_000_000_000) / granularity);
+  const strings = [""];
+  const stringIndex = new Map<string, number>();
+  const indexOf = (value: string): number => {
+    let index = stringIndex.get(value);
+    if (index === undefined) {
+      index = strings.length;
+      strings.push(value);
+      stringIndex.set(value, index);
+    }
+    return index;
+  };
+  const keys: number[] = [];
+  const vals: number[] = [];
+  for (const [key, value] of Object.entries(tags)) {
+    keys.push(indexOf(key));
+    vals.push(indexOf(value));
+  }
+  const stringTable = bytesField(
+    1,
+    Buffer.concat(strings.map((value) => bytesField(1, Buffer.from(value, "utf8")))),
+  );
+  const node = Buffer.concat([
+    varintField(1, zigzagEncode(1)),
+    varintField(8, zigzagEncode(toUnits(9.0))),
+    varintField(9, zigzagEncode(toUnits(38.75))),
+    packedField(2, keys),
+    packedField(3, vals),
+  ]);
+  const primitiveGroup = bytesField(1, node);
+  const primitiveBlock = Buffer.concat([
+    stringTable,
+    bytesField(2, primitiveGroup),
+    varintField(17, granularity),
+    varintField(19, 0),
+    varintField(20, 0),
+  ]);
+  const headerBlock = Buffer.concat([
+    bytesField(4, Buffer.from("OsmSchema-V0.6", "utf8")),
+    bytesField(4, Buffer.from("DenseNodes", "utf8")),
+  ]);
+  return Buffer.concat([
+    pbfBlock("OSMHeader", bytesField(3, zlib.deflateSync(headerBlock))),
+    pbfBlock("OSMData", bytesField(3, zlib.deflateSync(primitiveBlock))),
+  ]);
+}
+
 function makeManifest(sizeBytes: number): GeoDatasetManifest {
   return {
     schemaVersion: 1,
@@ -230,6 +320,132 @@ describe("PbfGazetteerReader — bounded archived PBF extraction", () => {
     expect(batches[0]).toHaveLength(3);
     expect(new Set(batches[0]).size).toBe(3);
     expect(result.duplicates).toHaveLength(1);
+  });
+
+  it("uses source operator tags as ATM icon names without inventing translations", async () => {
+    const filePath = path.join(root, "fixture.osm.pbf");
+    fs.writeFileSync(filePath, operatorAtmNodePbf());
+    const candidates: Array<{
+      name: string;
+      names: Array<{ value: string; language?: string; nameType: string }>;
+      category?: string;
+      tags: Record<string, string>;
+    }> = [];
+
+    const result = await new PbfGazetteerReader().read({
+      filePath,
+      importBatchId: "batch-atm",
+      provenance: {
+        datasetId: DATASET_ID,
+        version: VERSION,
+        source: "Geofabrik",
+        sourceUrl: "https://example.invalid/ethiopia.osm.pbf",
+        license: "ODbL-1.0",
+        attribution: "© OpenStreetMap contributors",
+        checksum: CHECKSUM,
+      },
+      batchSize: 5,
+      maxBatches: 1,
+      maxRecords: 5,
+      onBatch: (batch) => {
+        candidates.push(...batch.candidates);
+      },
+    });
+
+    expect(result.progress.nodesWithNames).toBe(1);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.name).toBe("CBE");
+    expect(candidates[0]?.category).toBe("atm");
+    expect(candidates[0]?.names).toEqual([
+      { value: "CBE", normalizedValue: "cbe", nameType: "primary" },
+      {
+        value: "የኢትዮጵያ ንግድ ባንክ",
+        normalizedValue: "የኢትዮጵያ ንግድ ባንክ",
+        language: "am",
+        nameType: "alternate",
+      },
+    ]);
+    expect(candidates[0]?.tags).toMatchObject({
+      amenity: "atm",
+      operator: "CBE",
+      "operator:am": "የኢትዮጵያ ንግድ ባንክ",
+    });
+  });
+
+  it("uses source-provided brand and alternate name tags when no name tag exists", async () => {
+    const filePath = path.join(root, "fixture.osm.pbf");
+    fs.writeFileSync(filePath, taggedNodePbf({
+      shop: "car",
+      brand: "Toyota",
+      official_name: "Toyota Ethiopia",
+      alt_name: "Toyota Motors",
+    }));
+    const candidates: Array<{ name: string; names: Array<{ value: string; nameType: string }>; tags: Record<string, string> }> = [];
+
+    await new PbfGazetteerReader().read({
+      filePath,
+      importBatchId: "batch-brand",
+      provenance: {
+        datasetId: DATASET_ID,
+        version: VERSION,
+        source: "Geofabrik",
+        sourceUrl: "https://example.invalid/ethiopia.osm.pbf",
+        license: "ODbL-1.0",
+        attribution: "© OpenStreetMap contributors",
+        checksum: CHECKSUM,
+      },
+      batchSize: 5,
+      maxBatches: 1,
+      maxRecords: 5,
+      onBatch: (batch) => { candidates.push(...batch.candidates); },
+    });
+
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.name).toBe("Toyota Ethiopia");
+    expect(candidates[0]?.names.map((entry) => entry.value)).toEqual([
+      "Toyota Ethiopia",
+      "Toyota Motors",
+      "Toyota",
+    ]);
+    expect(candidates[0]?.tags).toMatchObject({
+      brand: "Toyota",
+      official_name: "Toyota Ethiopia",
+      alt_name: "Toyota Motors",
+    });
+  });
+
+  it("uses the operator tag for POIs but not utility objects", async () => {
+    const filePath = path.join(root, "fixture.osm.pbf");
+    const readTags = async (tags: Record<string, string>) => {
+      fs.writeFileSync(filePath, taggedNodePbf(tags));
+      const candidates: Array<{ name: string; tags: Record<string, string> }> = [];
+      await new PbfGazetteerReader().read({
+        filePath,
+        importBatchId: "batch-operator",
+        provenance: {
+          datasetId: DATASET_ID,
+          version: VERSION,
+          source: "Geofabrik",
+          sourceUrl: "https://example.invalid/ethiopia.osm.pbf",
+          license: "ODbL-1.0",
+          attribution: "© OpenStreetMap contributors",
+          checksum: CHECKSUM,
+        },
+        batchSize: 5,
+        maxBatches: 1,
+        maxRecords: 5,
+        onBatch: (batch) => { candidates.push(...batch.candidates); },
+      });
+      return candidates;
+    };
+
+    const fuel = await readTags({ amenity: "fuel", operator: "YBP" });
+    expect(fuel).toHaveLength(1);
+    expect(fuel[0]?.name).toBe("YBP");
+    expect(fuel[0]?.tags).toMatchObject({ amenity: "fuel", operator: "YBP" });
+
+    const power = await readTags({ power: "line", operator: "Ethiopian Electric Power" });
+    expect(power).toEqual([]);
   });
 
   it("filters named nodes outside an inclusive bbox before queuing them", async () => {

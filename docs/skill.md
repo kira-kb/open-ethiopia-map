@@ -23,7 +23,7 @@ Open Ethiopia Map is a standalone Express/TypeScript service that acts as the ca
 | Nearest eligible driver discovery | `POST /api/v1/map/dispatch/nearby` | No — service/admin only |
 | Map matching, telemetry, saved places, enrichment | `/api/v1/map/match`, `/traffic/telemetry`, `/saved-places`, `/location-enrichment` | No |
 | Immutable route sessions with revisions | `/api/v1/map/routes/*` | No |
-| Self-hosted vector/raster tiles, styles, glyphs | `/api/v1/map/styles`, `/tiles`, `/fonts` | Yes; also keyless for public assets |
+| Self-hosted vector/raster tiles, styles, glyphs, sprites | `/api/v1/map/styles`, `/tiles`, `/fonts`, `/sprites` | Yes; also keyless for public assets |
 | Health and metrics | `/health`, `/health/live`, `/health/ready`, `/metrics` | Keyless |
 
 ### 1.2 Base URLs and configuration
@@ -38,6 +38,7 @@ Open Ethiopia Map is a standalone Express/TypeScript service that acts as the ca
 - Vector tiles: `/api/v1/map/tiles/vector/{z}/{x}/{y}.mvt` (`.pbf` is also routed as an alias).
 - Raster tiles: `/api/v1/map/tiles/{style}/{z}/{x}/{y}.png`.
 - Glyphs: `/api/v1/map/fonts/{fontstack}/{range}.pbf`.
+- POI sprite: `/api/v1/map/sprites/poi.json` (MapLibre also requests `poi@2x.json` / `poi@2x.png`). It is generated from local SVG paths, not copied from another map provider.
 
 ### 1.3 Authentication
 
@@ -880,6 +881,7 @@ Enrichment updates recommendation cache. It saves a place only when both `savePl
 - `GET /api/v1/map/tiles/vector/:z/:x/:y.mvt` — raw decompressed MVT bytes, `Content-Type: application/vnd.mapbox-vector-tile`, zoom 0–20.
 - `GET /api/v1/map/tiles/{style}/{z}/{x}/{y}.png` and shorthand `/tiles/{z}/{x}/{y}` — PNG raster, default style `dark`.
 - `GET /api/v1/map/fonts/{fontstack}/{range}.pbf` — glyph range PBF.
+- `GET /api/v1/map/sprites/:name.json` and `/sprites/:name.png` — self-hosted POI sprite atlas and metadata. `@2x` variants resolve to the same generated sheet.
 
 These assets may be requested without a key; query-string keys are allowed here only. Failures are plain text. Do not claim vector tiles are gzip-encoded.
 
@@ -889,10 +891,10 @@ These assets may be requested without a key; query-string keys are allowed here 
 |---|---|
 | `GET /health/live` | Process-only liveness: `{ "status": "live", "version": "1.0.0", "uptime": 0 }` |
 | `GET /health/ready` | Real Postgres, Redis, event bridge, provider probes |
-| `GET /health` and `GET /api/v1/map/health` | Aggregate health; Postgres is deliberately `unknown` |
+| `GET /health` and `GET /api/v1/map/health` | Basic process summary; no dependency probes |
 | `GET /metrics` | Prometheus-style plain text, `Cache-Control: no-store` |
 
-`ready` response includes `status` (`ready`, `degraded`, `not_ready`), `version`, `uptime`, and `checks`. `process`, `postgres`, and `redis` are always present; `eventBridge` and `routeProviders` are added only when those dependencies are configured. HTTP 503 only for `not_ready`.
+`ready` response includes `status` (`ready`, `degraded`, `not_ready`), `version`, `uptime`, and `checks`. `process`, `postgres`, and `redis` are always present; `eventBridge` and `routeProviders` are added only when those dependencies are configured. PostgreSQL is required. Redis, the event bridge, and configured route providers are still probed and reported truthfully, but absence or failure marks the service `degraded` with HTTP 200. HTTP 503 is reserved for `not_ready` when PostgreSQL is unavailable.
 
 ### 3.7 Operational and admin endpoints
 

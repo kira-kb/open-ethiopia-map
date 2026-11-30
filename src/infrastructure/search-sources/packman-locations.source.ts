@@ -3,6 +3,7 @@ import { SearchResult } from "../../domain/entities/search-result.entity";
 import { IPlaceRepository } from "../../domain/interfaces";
 import { Logger } from "../../domain/interfaces";
 import { LocationType } from "../../domain/entities";
+import { selectSourceMatchedName } from "../../domain/services/search/source-matched-name";
 
 export class PackManLocationsSource implements ISearchSource {
   readonly priority = 75;
@@ -44,7 +45,12 @@ export class PackManLocationsSource implements ISearchSource {
           category: place.category || undefined,
           aliases: place.aliases || [],
           verified: place.verified,
-          matchedName: place.displayName || place.name,
+          matchedName: selectSourceMatchedName(
+            query.query,
+            place.displayName || place.name,
+            place.aliases || [],
+          ),
+          ...(place.locationId ? { canonicalLocationId: place.locationId } : {}),
           source: "PACKMAN" as const,
           score: place.confidence || 0.5,
           rawScore: place.confidence || 0.5,

@@ -3,6 +3,7 @@ import { SearchResult } from "../../domain/entities/search-result.entity";
 import { IGeocodeProvider, Logger } from "../../domain/interfaces";
 import { isWithinCoordinateBoundingBox } from "../../domain/value-objects";
 import { Place, LocationType, LOCATION_TYPE_EXTRA_FIELDS } from "../../domain/entities";
+import { selectSourceMatchedName } from "../../domain/services/search/source-matched-name";
 
 export class ProviderSource implements ISearchSource {
   readonly priority = 25;
@@ -49,7 +50,13 @@ export class ProviderSource implements ISearchSource {
           category: place.category || undefined,
           aliases: place.aliases || [],
           verified: place.verified,
-          matchedName: place.displayName || place.name,
+          matchedName: selectSourceMatchedName(
+            query.query,
+            place.displayName || place.name,
+            place.aliases || [],
+          ),
+          ...(place.locationId ? { canonicalLocationId: place.locationId } : {}),
+          ...(place.providerPlaceId ? { providerIdentity: place.providerPlaceId } : {}),
           source: "PROVIDER" as const,
           score: place.confidence || 0.3,
           rawScore: place.confidence || 0.3,

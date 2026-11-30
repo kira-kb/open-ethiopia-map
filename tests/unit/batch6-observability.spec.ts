@@ -407,8 +407,16 @@ describe("Batch 6 — truthful health status", () => {
     } as any;
   }
 
-  it("reports degraded for Redis loss without changing the response shape", async () => {
-    const controller = new HealthController(undefined, {
+  it("keeps the health summary process-only even when dependencies are unhealthy", async () => {
+    const checkHealthDetails = vi.fn(async () => new Map([
+      ["osrm", {
+        healthy: false,
+        latencyMs: 10,
+        consecutiveFailures: 3,
+        lastCheckedAt: new Date(),
+      }],
+    ]));
+    const controller = new HealthController({ checkHealthDetails } as any, {
       cache: { getState: () => "unavailable" },
     });
     const res = makeResponse();
@@ -416,31 +424,11 @@ describe("Batch 6 — truthful health status", () => {
     await controller.check({} as any, res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.body.status).toBe("degraded");
-    expect(res.body.dependencies.redis).toEqual({ status: "unhealthy" });
-    expect(Object.keys(res.body)).toEqual(["status", "version", "uptime", "dependencies"]);
-  });
-
-  it("returns 503 when the route provider is unhealthy", async () => {
-    const routeRegistry = {
-      checkHealthDetails: async () => new Map([
-        ["osrm", {
-          healthy: false,
-          latencyMs: 10,
-          consecutiveFailures: 3,
-          lastCheckedAt: new Date(),
-        }],
-      ]),
-    } as any;
-    const controller = new HealthController(routeRegistry, {
-      cache: { getState: () => "connected" },
+    expect(res.body).toEqual({
+      status: "ok",
+      version: "1.0.0",
+      uptime: expect.any(Number),
     });
-    const res = makeResponse();
-
-    await controller.check({} as any, res);
-
-    expect(res.statusCode).toBe(503);
-    expect(res.body.status).toBe("unhealthy");
-    expect(res.body.dependencies.osrm.status).toBe("unhealthy");
+    expect(checkHealthDetails).not.toHaveBeenCalled();
   });
 });

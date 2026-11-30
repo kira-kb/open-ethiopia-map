@@ -1,33 +1,45 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import {
+  PAGE_SEO,
+  SITE_NAME,
+  SITE_SEO,
+  SITE_URL,
+  STRUCTURED_DATA,
+  pageTitle,
+} from "@/lib/seo";
 
 export const metadata: Metadata = {
-  title: "Open Ethiopia Map — Maps and routing for developers",
-  description:
-    "Developer-facing map and routing service with place search, reverse geocoding, nearby lookup, road routing, read-only gazetteer records, and MapLibre assets. Examples use Addis Ababa, the validated named area.",
-  keywords: [
-    "Ethiopia map",
-    "Addis Ababa routing",
-    "MapLibre Ethiopia",
-    "OSRM Ethiopia",
-    "Ethiopian geocoding",
-    "reverse geocode Addis Ababa",
-    "Ethiopia logistics",
-  ],
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: SITE_SEO.title,
+    template: `%s | ${SITE_NAME}`,
+  },
+  description: SITE_SEO.description,
+  applicationName: SITE_NAME,
+  category: "Ethiopia maps and routing",
+  keywords: [...SITE_SEO.keywords],
   authors: [{ name: "Open Ethiopia Map Contributors" }],
+  creator: "Open Ethiopia Map Contributors",
+  publisher: "Open Ethiopia Map Contributors",
+  alternates: { canonical: "/" },
   openGraph: {
-    title: "Open Ethiopia Map — Maps and routing for developers",
-    description:
-      "Place search, road routing, read-only gazetteer records, and MapLibre assets with Addis-validated examples.",
-    siteName: "Open Ethiopia Map",
-    locale: "en_US",
-    type: "website",
+    title: SITE_SEO.title,
+    description: SITE_SEO.description,
+    url: "/",
+    siteName: SITE_NAME,
+    locale: SITE_SEO.locale,
+    type: SITE_SEO.type,
   },
   twitter: {
     card: "summary_large_image",
-    title: "Open Ethiopia Map — Maps and routing for developers",
-    description:
-      "Place search, road routing, read-only gazetteer records, and MapLibre assets with Addis-validated examples.",
+    title: pageTitle(PAGE_SEO.home.title),
+    description: SITE_SEO.description,
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: { index: true, follow: true, "max-image-preview": "large" },
   },
 };
 
@@ -38,8 +50,16 @@ export default function RootLayout({
 }>) {
   // Keep browser builds free of external font requests. globals.css uses
   // system font stacks with local fallbacks; no Google assets are loaded.
+  const structuredData = JSON.stringify(STRUCTURED_DATA).replace(/</g, "\\u003c");
+
   return (
     <html lang="en">
+      <head>
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: structuredData }}
+        />
+      </head>
       <body>{children}</body>
     </html>
   );

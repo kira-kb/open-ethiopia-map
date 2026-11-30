@@ -5,6 +5,10 @@ export interface GazetteerLocationRecord {
   id: string;
   name: string;
   aliases: string[];
+  /** Source-provided alias that matched the query, when different from name. */
+  matchedAlias?: string;
+  /** Source-provided OSM object identity used only to deduplicate provider results. */
+  providerIdentity?: string;
   latitude: number;
   longitude: number;
   language?: string;

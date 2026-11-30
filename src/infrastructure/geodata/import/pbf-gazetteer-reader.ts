@@ -45,6 +45,22 @@ interface Point {
 }
 
 const SUPPORTED_REQUIRED_FEATURES = new Set(["OsmSchema-V0.6", "DenseNodes"]);
+// Source-provided OSM name tags that OpenMapTiles and other consumers also
+// use as labels. They are preserved verbatim; no name is inferred or invented.
+const POI_FEATURE_KEYS = ["amenity", "shop", "office", "tourism", "leisure", "craft"];
+const PRIMARY_FALLBACK_NAME_KEYS = [
+  "official_name",
+  "alt_name",
+  "short_name",
+  "loc_name",
+  "brand",
+];
+const ALTERNATE_NAME_KEYS = [
+  ...PRIMARY_FALLBACK_NAME_KEYS,
+  "old_name",
+  "nat_name",
+  "reg_name",
+];
 const TAG_KEYS_TO_KEEP = new Set([
   "place",
   "amenity",
@@ -311,12 +327,19 @@ export class PbfGazetteerReader implements IGazetteerRecordReader {
       if (!name) return null;
       const { latitude, longitude } = point;
 
-      const names = buildNames(tags);
+      const names = buildNames(tags, name);
       const normalizedName = normalizeName(name);
       const category = tags.place || tags.amenity || tags.shop || tags.tourism || tags.building;
       const keptTags: Record<string, string> = {};
       for (const [key, value] of Object.entries(tags)) {
-        if (key.startsWith("name:") || key === "name" || TAG_KEYS_TO_KEEP.has(key)) {
+        if (
+          key.startsWith("name:") ||
+          key.startsWith("operator:") ||
+          key === "name" ||
+          key === "operator" ||
+          ALTERNATE_NAME_KEYS.includes(key) ||
+          TAG_KEYS_TO_KEEP.has(key)
+        ) {
           keptTags[key] = value;
         }
       }
@@ -848,30 +871,49 @@ function readTagPairs(keys: number[], vals: number[], strings: string[]): Record
 }
 
 function chooseName(tags: Record<string, string>): string | undefined {
-  return (
+  const direct =
     tags.name ||
     tags["name:en"] ||
     tags["name:am"] ||
     tags["name:om"] ||
-    Object.entries(tags).find(([key, value]) => key.startsWith("name:") && value.trim())?.[1]
-  );
+    Object.entries(tags).find(([key, value]) => key.startsWith("name:") && value.trim())?.[1];
+  if (direct?.trim()) return direct;
+  // OSM POIs are often labelled only by `operator` (ATMs, fuel stations,
+  // branches). Keep that source-provided label instead of dropping the point.
+  // Power/utility objects have no POI feature key and stay excluded.
+  if (POI_FEATURE_KEYS.some((key) => tags[key]?.trim()) && tags.operator?.trim()) {
+    return tags.operator;
+  }
+  return PRIMARY_FALLBACK_NAME_KEYS.map((key) => tags[key]).find((value) => value?.trim());
 }
 
-function buildNames(tags: Record<string, string>): GazetteerImportName[] {
-  const names: GazetteerImportName[] = [];
-  if (tags.name) {
-    names.push({ value: tags.name, normalizedValue: normalizeName(tags.name), nameType: "primary" });
-  }
-  for (const [key, value] of Object.entries(tags)) {
-    if (!key.startsWith("name:") || !value.trim()) continue;
-    if (names.some((entry) => entry.value === value)) continue;
+function buildNames(
+  tags: Record<string, string>,
+  primaryName: string,
+): GazetteerImportName[] {
+  const names: GazetteerImportName[] = [
+    {
+      value: primaryName,
+      normalizedValue: normalizeName(primaryName),
+      nameType: "primary",
+    },
+  ];
+  const addAlternate = (value: string | undefined, language?: string): void => {
+    if (!value?.trim() || names.some((entry) => entry.value === value)) return;
     names.push({
       value,
       normalizedValue: normalizeName(value),
-      language: key.slice("name:".length),
+      ...(language ? { language } : {}),
       nameType: "alternate",
     });
+  };
+  for (const [key, value] of Object.entries(tags)) {
+    if (key.startsWith("name:") || key.startsWith("operator:")) {
+      addAlternate(value, key.slice(key.indexOf(":") + 1));
+    }
   }
+  if (tags.operator !== primaryName) addAlternate(tags.operator);
+  for (const key of ALTERNATE_NAME_KEYS) addAlternate(tags[key]);
   return names;
 }
 

@@ -30,6 +30,59 @@ const DEFAULT_WEIGHTS: WeightConfig = {
   popularityWeight: 0.1,
 };
 
+const SOURCE_PRIORITY: Record<string, number> = {
+  SAVED_PLACE: 100,
+  GAZETTEER: 85,
+  PACKMAN: 75,
+  RECOMMENDATION: 50,
+  PROVIDER: 25,
+};
+
+const SAME_PLACE_RADIUS_METERS = 25;
+
+function identityKeys(result: SearchResult): string[] {
+  const keys: string[] = [];
+  if (result.canonicalLocationId) keys.push(`location:${result.canonicalLocationId}`);
+  if (result.providerIdentity) keys.push(`provider:${result.providerIdentity}`);
+  keys.push(`hash:${LocationIdentity.fromSearchResult(result).hash}`);
+  return keys;
+}
+
+function placeNameKey(value: string): string {
+  const normalized = normalizeText(value);
+  return normalized || value.toLowerCase().trim().replace(/\s+/g, "");
+}
+
+function placeNames(result: SearchResult): string[] {
+  return Array.from(new Set([result.title, result.matchedName || ""]))
+    .map(placeNameKey)
+    .filter(Boolean);
+}
+
+/**
+ * Coarse spatial buckets keep same-name duplicate detection linear. Neighboring
+ * cells are included so a pair split by a rounding boundary is still compared.
+ */
+function placeCandidateKeys(result: SearchResult): string[] {
+  const latCell = Math.round(result.latitude * 1000);
+  const lngCell = Math.round(result.longitude * 1000);
+  const keys: string[] = [];
+  for (const name of placeNames(result)) {
+    for (let lat = latCell - 1; lat <= latCell + 1; lat += 1) {
+      for (let lng = lngCell - 1; lng <= lngCell + 1; lng += 1) {
+        keys.push(`place:${name}:${lat}:${lng}`);
+      }
+    }
+  }
+  return Array.from(new Set(keys));
+}
+
+function isSamePlace(a: SearchResult, b: SearchResult): boolean {
+  const namesA = new Set(placeNames(a));
+  if (!placeNames(b).some((name) => namesA.has(name))) return false;
+  return computeDistance(a.latitude, a.longitude, b.latitude, b.longitude) <= SAME_PLACE_RADIUS_METERS;
+}
+
 function computeDistance(lat1: number, lng1: number, lat2?: number, lng2?: number): number {
   if (lat2 === undefined || lng2 === undefined) return 0;
   const R = 6371;
@@ -97,22 +150,79 @@ function normalize(results: SearchResult[]): SearchResult[] {
 
 export class RankingPipeline {
   merge(allResults: SearchResult[][]): SearchResult[] {
-    const seen = new Map<string, SearchResult>();
+    const slots: Array<SearchResult | undefined> = [];
+    const identityIndex = new Map<string, Set<number>>();
+    const placeIndex = new Map<string, Set<number>>();
+
+    const addToIndex = (
+      index: Map<string, Set<number>>,
+      keys: string[],
+      slot: number,
+    ): void => {
+      for (const key of keys) {
+        const entries = index.get(key) ?? new Set<number>();
+        entries.add(slot);
+        index.set(key, entries);
+      }
+    };
+
+    const removeFromIndex = (
+      index: Map<string, Set<number>>,
+      keys: string[],
+      slot: number,
+    ): void => {
+      for (const key of keys) {
+        const entries = index.get(key);
+        if (!entries) continue;
+        entries.delete(slot);
+        if (entries.size === 0) index.delete(key);
+      }
+    };
 
     for (const batch of allResults) {
-      for (const r of batch) {
-        const hash = LocationIdentity.fromSearchResult(r).hash;
-        const existing = seen.get(hash);
-        if (!existing) {
-          seen.set(hash, r);
-        } else if (r.source === "SAVED_PLACE" || r.source === "PACKMAN" || r.source === "GAZETTEER") {
-          // Local sources override external duplicates
-          seen.set(hash, r);
+      for (const result of batch) {
+        const matchedIndices = new Set<number>();
+
+        for (const key of identityKeys(result)) {
+          for (const slot of identityIndex.get(key) ?? []) matchedIndices.add(slot);
         }
+        for (const key of placeCandidateKeys(result)) {
+          for (const slot of placeIndex.get(key) ?? []) {
+            const existing = slots[slot];
+            if (existing && isSamePlace(existing, result)) matchedIndices.add(slot);
+          }
+        }
+
+        if (matchedIndices.size === 0) {
+          const slot = slots.length;
+          slots.push(result);
+          addToIndex(identityIndex, identityKeys(result), slot);
+          addToIndex(placeIndex, placeCandidateKeys(result), slot);
+          continue;
+        }
+
+        const indices = Array.from(matchedIndices).sort((a, b) => a - b);
+        const lowestPriority = Math.min(
+          ...indices.map((slot) => SOURCE_PRIORITY[slots[slot]!.source] ?? 0),
+        );
+        if ((SOURCE_PRIORITY[result.source] ?? 0) <= lowestPriority) continue;
+
+        // Replace all matched duplicates with the higher-authority result.
+        // Slots stay stable so the index never needs a full rebuild.
+        for (const slot of indices) {
+          const existing = slots[slot]!;
+          removeFromIndex(identityIndex, identityKeys(existing), slot);
+          removeFromIndex(placeIndex, placeCandidateKeys(existing), slot);
+          slots[slot] = undefined;
+        }
+        const target = indices[0];
+        slots[target] = result;
+        addToIndex(identityIndex, identityKeys(result), target);
+        addToIndex(placeIndex, placeCandidateKeys(result), target);
       }
     }
 
-    return Array.from(seen.values());
+    return slots.filter((result): result is SearchResult => result !== undefined);
   }
 
   rank(results: SearchResult[], context: RankingPipelineContext): SearchResult[] {

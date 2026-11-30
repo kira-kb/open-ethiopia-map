@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /portal
+Disallow: /api/
+
+Sitemap: https://open-ethiopia-map.vercel.app/sitemap.xml

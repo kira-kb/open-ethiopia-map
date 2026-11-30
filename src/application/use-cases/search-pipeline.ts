@@ -17,6 +17,12 @@ export interface SearchPipelineMeta {
   filters?: { categories: string[]; type: string; language?: string; bbox?: string };
 }
 
+/**
+ * Bumped when result shaping or deduplication changes so stale cached
+ * autocomplete payloads cannot keep showing pre-fix duplicates.
+ */
+const AUTOCOMPLETE_CACHE_SCHEMA = "v2";
+
 const SOURCE_LABELS: Record<string, string> = {
   SavedPlacesSource: "SAVED_PLACES",
   GazetteerLocationsSource: "GAZETTEER_LOCATIONS",
@@ -132,7 +138,7 @@ export class SearchPipeline {
     const categories = (query.categories || []).slice(0, 10).map(cacheSegment).join(",");
     const typeSegment = cacheSegment(query.type || "all");
     const languageSegment = cacheSegment(query.language || "");
-    const cacheKey = `search:${tenantSegment}:${userSegment}autocomplete:${cacheSegment(query.query)}:${query.limit}:${cacheSegment(query.city || "")}:${coordinates}:${bboxSegment}${categories}:${typeSegment}:${languageSegment}`;
+    const cacheKey = `search:${tenantSegment}:${userSegment}autocomplete:${AUTOCOMPLETE_CACHE_SCHEMA}:${cacheSegment(query.query)}:${query.limit}:${cacheSegment(query.city || "")}:${coordinates}:${bboxSegment}${categories}:${typeSegment}:${languageSegment}`;
 
     const cached = await this.cache.get<{ results: SearchResult[]; meta: SearchPipelineMeta }>(cacheKey);
     if (cached) {

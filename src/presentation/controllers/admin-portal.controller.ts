@@ -145,10 +145,28 @@ export class AdminPortalController {
       const id = req.params.id as string;
       const body = req.body || {};
 
+      const permissions: ApiKeyPermission[] | undefined = Array.isArray(body.permissions)
+        ? body.permissions.filter((p: unknown): p is ApiKeyPermission =>
+            VALID_PERMISSIONS.includes(p as ApiKeyPermission))
+        : undefined;
+
+      if (permissions) {
+        const existing = await this.apiKeyRepository.findById(id);
+        if (!existing) {
+          res.status(404).json({ error: "API key not found" });
+          return;
+        }
+        if (existing.role === "public" && permissions.some((p) => !PUBLIC_KEY_PERMISSIONS.has(p))) {
+          res.status(400).json({ error: "Public API keys may only have browser-safe permissions" });
+          return;
+        }
+      }
+
       const updated = await this.apiKeyRepository.update(id, {
         name: typeof body.name === "string" ? body.name.trim() : undefined,
         rateLimit: typeof body.rateLimit === "number" ? body.rateLimit : undefined,
         allowedOrigins: Array.isArray(body.allowedOrigins) ? body.allowedOrigins : undefined,
+        permissions,
         isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
       }, (req as any).adminUser?.email);
 

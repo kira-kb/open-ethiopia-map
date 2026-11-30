@@ -136,6 +136,21 @@ describe("autocomplete bounding box", () => {
     expect(searches).toBe(2);
   });
 
+  it("versions autocomplete cache keys after deduplication changes", async () => {
+    const keys: string[] = [];
+    const cache = {
+      async get<T>(): Promise<T | null> { return null; },
+      async set<T>(key: string, _value: T): Promise<void> { keys.push(key); },
+      async del(): Promise<void> {},
+      async delPattern(): Promise<void> {},
+    } as ICache;
+    const pipeline = new SearchPipeline([], cache, logger);
+
+    await pipeline.executeCached({ query: "dawitt", limit: 5, bbox: gondarBbox });
+
+    expect(keys[0]).toContain("autocomplete:v2:dawitt:");
+  });
+
   it("pushes the bbox into canonical gazetteer SQL before the result limit", async () => {
     const calls: Array<{ sql: string; params: unknown[] }> = [];
     const pool = {
@@ -155,6 +170,62 @@ describe("autocomplete bounding box", () => {
     expect(sqlCall?.params).toContain(37.2);
     expect(sqlCall?.params).toContain(13.1);
     expect(sqlCall?.params).toContain(38.2);
+  });
+
+  it("selects source-provided aliases so English queries can label Amharic names", async () => {
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    const pool = {
+      async query(sql: string, params: unknown[]) {
+        calls.push({ sql, params });
+        return {
+          rows: [
+            {
+              id: "loc-gondar-meskel",
+              name: "መስቀል አደባባይ",
+              aliases: ["Meskel Square", "መስቀል አደባባይ"],
+              matched_alias: "Meskel Square",
+              provider_identity: "osm:13995467745",
+              latitude: "12.6102971",
+              longitude: "37.4701111",
+              language: "am",
+              alias_language: "en",
+              location_type: "LANDMARK",
+              category: null,
+              city: "Gondar",
+              region: "Amhara",
+              formatted_address: "Gondar, Amhara, Ethiopia",
+              verified: false,
+              relevance: "0.75",
+            },
+          ],
+        };
+      },
+    } as never;
+    const reader = new PgGazetteerLocationReader(pool);
+
+    const results = await reader.searchLocations({
+      query: "Meskel Square",
+      limit: 5,
+      language: "en",
+      bbox: {
+        minLatitude: 12.48,
+        minLongitude: 37.38,
+        maxLatitude: 12.68,
+        maxLongitude: 37.56,
+      },
+    });
+
+    const sqlCall = calls[0];
+    expect(sqlCall?.sql).toContain('matched."alias" AS matched_alias');
+    expect(sqlCall?.sql).toContain("'osm:' || pr.\"providerPlaceId\"");
+    expect(sqlCall?.sql).toContain('lower(a."alias") LIKE');
+    expect(sqlCall?.sql).toContain('lower(a."alias") LIKE $');
+    expect(results[0]).toMatchObject({
+      matchedAlias: "Meskel Square",
+      providerIdentity: "osm:13995467745",
+      language: "en",
+      name: "መስቀል አደባባይ",
+    });
   });
 
   it("passes the bbox to the geocode provider and filters provider results", async () => {

@@ -19,14 +19,14 @@ export function Hero() {
     <section className="dev-heading" style={{ marginBottom: 0 }}>
       <div className="dev-grid dev-grid-2" style={{ alignItems: "center", gap: "2rem" }}>
         <div className="dev-stack" style={{ gap: "1.1rem" }}>
-          <span className="dev-eyebrow">Maps and routing for developers</span>
+          <span className="dev-eyebrow">Ethiopia map and routing APIs</span>
           <h1 className="dev-title" style={{ fontSize: "clamp(2rem, 3.8vw, 3rem)" }}>
             Ship location flows with real Addis Ababa data
           </h1>
           <p className="dev-lede">
-            Open Ethiopia Map exposes place search, reverse geocoding, nearby lookup, road routing, read-only gazetteer
-            records, MapLibre assets, and health checks. Addis Ababa is the validated named area used throughout this
-            site; these examples are not a nationwide coverage claim.
+            Open Ethiopia Map provides place search, reverse geocoding, nearby lookup, road routing, delivery route
+            sessions, and bilingual map layers. Addis Ababa is the validated named area used throughout this site;
+            these examples are not a nationwide coverage claim.
           </p>
 
           <div className="dev-meta">
@@ -45,7 +45,7 @@ export function Hero() {
           </div>
 
           <div className="dev-inline">
-            <span className="dev-tag">MapLibre GL</span>
+            <span className="dev-tag">English + Amharic labels</span>
             <span className="dev-tag">JSON responses</span>
             <span className="dev-tag">Origin-scoped public keys</span>
           </div>

@@ -215,6 +215,7 @@ describe("Admin-only POI routes", () => {
     serveVector: okHandler,
     serve: okHandler,
     serveGlyphs: okHandler,
+    serveSprite: okHandler,
     run: okHandler,
     status: okHandler,
     match: okHandler,

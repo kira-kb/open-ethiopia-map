@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { PrismaClient } from "../../../node_modules/.prisma/map-client";
+import { PrismaClient } from "../../generated/map-client";
 import { Logger, IRecommendationCache } from "../../domain/interfaces";
 import {
   IngestLocationPayloadSchema,

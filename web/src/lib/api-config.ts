@@ -27,7 +27,7 @@ export function getEffectiveApiUrl(): string {
  */
 const configuredPublicKey = (
   process.env.NEXT_PUBLIC_MAP_PUBLIC_API_KEY ||
-  "pk_live_a7f165ef3edea72e95b960b16cbe9bf494c009e75791b4b5"
+  "pk_live_8eeb6f7a129caad1185f15c0efcd2aa4802310a07628a0ba"
 ).trim();
 if (configuredPublicKey && !configuredPublicKey.startsWith("pk_live_")) {
   throw new Error("NEXT_PUBLIC_MAP_PUBLIC_API_KEY must be a public pk_live_ key; service/admin keys are not allowed in browser builds.");

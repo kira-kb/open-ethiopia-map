@@ -10,3 +10,17 @@ export {
   RESTORE_VERIFY_SQL,
   restoreReportFilename,
 } from "./postgres-restore";
+export {
+  buildDockerCopyInCommandSpec,
+  buildDockerPgRestoreCommandSpec,
+  buildDockerRemoveCommandSpec,
+  buildDockerSeedOsrmCommandSpec,
+  buildDockerTableCountCommandSpec,
+  buildTarExtractCommandSpec,
+  buildTarListCommandSpec,
+  createPortableRestoreReport,
+  listPortableFiles,
+  validateArchiveMembers,
+  validatePortableManifest,
+  verifyExtractedBundle,
+} from "./portable-restore";

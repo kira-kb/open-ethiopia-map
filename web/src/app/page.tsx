@@ -1,17 +1,22 @@
+import type { Metadata } from "next";
 import React from "react";
 import Link from "next/link";
 import { Navbar } from "@/components/Navbar";
 import { Hero } from "@/components/Hero";
 import { FeatureGrid } from "@/components/FeatureGrid";
+import { LivePlaceExplorer } from "@/components/LivePlaceExplorer";
 import { CodeWorkbench } from "@/components/CodeWorkbench";
 import { Footer } from "@/components/Footer";
 import { ENDPOINTS } from "@/lib/developer-content";
+import { PAGE_SEO, pageMetadata } from "@/lib/seo";
+
+export const metadata: Metadata = pageMetadata(PAGE_SEO.home);
 
 const START_PATHS = [
   {
     eyebrow: "Understand the contract",
     title: "Docs & API reference",
-    description: `One authoritative guide with all ${ENDPOINTS.length} documented endpoints, authentication, routing semantics, limits, errors, Redis guidance, and the agent skill.`,
+    description: `One authoritative guide with all ${ENDPOINTS.length} documented endpoints, authentication, routing profiles, limits, error formats, and integration examples.`,
     href: "/docs",
     action: "Open the guide",
   },
@@ -94,6 +99,7 @@ export default function Home() {
         </section>
 
         <FeatureGrid />
+        <LivePlaceExplorer />
         <CodeWorkbench />
 
         <section className="dev-section" id="trust">

@@ -108,6 +108,22 @@ Do not leave `MAP_DATABASE_MIGRATION_MODE=baseline` or `MAP_DATABASE_BASELINE_CO
 
 There is no automatic down migration. To roll back a failed deployment, stop the upgraded service, restore the pre-deployment PostgreSQL backup, and redeploy the previous application image. Re-run `npm run db:migrate:status` before restarting the upgraded image again.
 
+### Portable data backup and fresh-VPS restore
+
+`npm run data:backup` creates a checksummed bundle containing the PostgreSQL
+custom dump, `data/geo-archive`, `data/tiles`, and `assets/sprites`. It is
+dry-run by default; set `MAP_DATA_BACKUP_EXECUTE=true` to write a bundle.
+
+On a fresh VPS, `npm run data:restore -- <bundle.tar.gz>` verifies the bundle,
+restores PostgreSQL, copies the archived files, and seeds the OSRM volume. It
+requires both `MAP_DATA_RESTORE_EXECUTE=true` and
+`MAP_DATA_RESTORE_CONFIRM_FRESH=true` before making changes.
+
+Example cron and systemd units for a bi-monthly export are in
+`scripts/cron/` and `scripts/systemd/`. See
+[docs/DATA_BACKUP_AND_RESTORE.md](docs/DATA_BACKUP_AND_RESTORE.md) for the full
+runbook, retention settings, and offsite-copy options.
+
 ---
 
 ## 📡 API Reference & Endpoints
@@ -299,7 +315,7 @@ X-API-Key: <PUBLIC_OR_SERVICE_KEY>
 - **Database pooling**: all repositories share one Prisma client and one `pg.Pool`. Tune with `MAP_DATABASE_POOL_MAX`, `MAP_DATABASE_POOL_IDLE_TIMEOUT_MS`, `MAP_DATABASE_POOL_CONNECTION_TIMEOUT_MS`, and `MAP_DATABASE_STATEMENT_TIMEOUT_MS`.
 - **Resource measurement**: `npm run geo:query-plan` and `npm run geo:perf:benchmark` are dry-run by default. Execution requires dedicated isolated target URLs and explicit `*_CONFIRM_ISOLATED` flags; they never fall back to service URLs and never call route providers. Existing synthetic search benchmarks remain in `tests/benchmark/search-performance.spec.ts`.
 - **Route profiles**: the bundled OSRM graph is motorized-only (`driving`, `bajaj`, `motorcycle`). Cycling and walking require GraphHopper with `GRAPHHOPPER_API_KEY`; those modes use its `bike`/`foot` profiles and fail explicitly if no capable provider is available. Old cached routes are invalidated by the v2 route-cache namespace.
-- **Health checks**: `/health/live` performs no dependency I/O. `/health/ready` probes PostgreSQL and Redis and checks route-provider health; Docker Compose uses it as the container healthcheck. A failure returns `503` with `status: "not_ready"`.
+- **Health checks**: `/health` is a process-only summary; `/health/live` performs no dependency I/O. `/health/ready` probes PostgreSQL, Redis, the event bridge, and route providers; Docker Compose uses it as the container healthcheck. It returns `503` with `status: "not_ready"` only when PostgreSQL is unavailable; absent optional dependencies are reported truthfully as `degraded` with HTTP 200.
 - **Graceful restart**: on `SIGTERM`/`SIGINT` the service stops accepting connections, stops the Redis event bridge, closes the database pool, and exits. Compose uses `restart: unless-stopped`.
 - **Correlation logs**: every response returns `x-correlation-id`; accepted `x-correlation-id` headers are reused. Completed-request and error logs include correlation ID, tenant, and a hashed key identifier. Tenants, keys, raw paths, and entity IDs are never metric labels.
 - **Raster tile cache**: operator-managed `data/tiles` files are served first and never evicted. Upstream tiles are validated as PNG/JPEG bytes, bounded by `MAP_TILE_CACHE_MAX_OBJECT_BYTES`, and stored in a bounded cache controlled by `MAP_TILE_CACHE_*`. Cache hits add `X-Tile-Cache-Status: hit`; misses add `miss`; unavailable upstreams return explicit `502`/`504` and are never cached. Unknown styles and out-of-range coordinates return `400`.

@@ -31,6 +31,11 @@ function envBool(key: string, fallback: boolean): boolean {
   return v.toLowerCase() === "true";
 }
 
+function envChoice<T extends string>(key: string, fallback: T, allowed: readonly T[]): T {
+  const value = process.env[key]?.trim().toLowerCase();
+  return allowed.find((candidate) => candidate === value) ?? fallback;
+}
+
 function envList(key: string): string[] {
   const v = process.env[key];
   if (!v) return [];
@@ -76,6 +81,11 @@ const dbRestoreRoot =
   process.env.MAP_DB_RESTORE_ROOT?.trim() ||
   dbBackupRoot ||
   path.resolve(process.cwd(), "data", "backups");
+const dataBackupRoot =
+  process.env.MAP_DATA_BACKUP_ROOT?.trim() || dbBackupRoot || path.resolve(process.cwd(), "data", "backups");
+const dataRestoreRoot = process.env.MAP_DATA_RESTORE_ROOT?.trim() || dataBackupRoot;
+const configuredDataBackupSources = envList("MAP_DATA_BACKUP_SOURCE_PATHS");
+const defaultDataBackupSources = ["data/geo-archive", "data/tiles", "assets/sprites"];
 const GIB = 1024 * 1024 * 1024;
 const GEOFABRIK_ETHIOPIA_URL = "https://download.geofabrik.de/africa/ethiopia-latest.osm.pbf";
 const legacyImportBatchSize = envClampedInt("IMPORT_BATCH_SIZE", 100, 1, 1000);
@@ -235,6 +245,54 @@ export const config = {
     targetUrl: process.env.MAP_DB_RESTORE_DATABASE_URL?.trim() || "",
     minTables: envClampedInt("MAP_DB_RESTORE_MIN_TABLES", 1, 1, 100000),
     timeoutMs: envClampedInt("MAP_DB_RESTORE_TIMEOUT_MS", 600000, 1000, 3600000),
+  },
+
+  dataBackup: {
+    root: path.resolve(dataBackupRoot),
+    execute: envBool("MAP_DATA_BACKUP_EXECUTE", false),
+    mode: envChoice("MAP_DATA_BACKUP_MODE", "docker", ["docker", "url"] as const),
+    databaseUrl: process.env.MAP_DATA_BACKUP_DATABASE_URL?.trim() || "",
+    label: env("MAP_DATA_BACKUP_LABEL", "packman_maps"),
+    timeoutMs: envClampedInt("MAP_DATA_BACKUP_TIMEOUT_MS", 300000, 1000, 3600000),
+    keep: envClampedInt("MAP_DATA_BACKUP_KEEP", 6, 1, 100),
+    sources: configuredDataBackupSources.length
+      ? configuredDataBackupSources
+      : defaultDataBackupSources,
+    copyTo: process.env.MAP_DATA_BACKUP_COPY_TO?.trim() || "",
+  },
+
+  dataRestore: {
+    root: path.resolve(dataRestoreRoot),
+    execute: envBool("MAP_DATA_RESTORE_EXECUTE", false),
+    confirmFresh: envBool("MAP_DATA_RESTORE_CONFIRM_FRESH", false),
+    allowReplace: envBool("MAP_DATA_RESTORE_ALLOW_REPLACE", false),
+    mode: envChoice("MAP_DATA_RESTORE_MODE", "docker", ["docker", "url"] as const),
+    databaseUrl: process.env.MAP_DATA_RESTORE_DATABASE_URL?.trim() || "",
+    databaseName: process.env.MAP_DATA_RESTORE_DATABASE_NAME?.trim() || "",
+    bundlePath: process.env.MAP_DATA_RESTORE_BUNDLE?.trim() || "",
+    timeoutMs: envClampedInt("MAP_DATA_RESTORE_TIMEOUT_MS", 600000, 1000, 3600000),
+    minTables: envClampedInt("MAP_DATA_RESTORE_MIN_TABLES", 1, 1, 100000),
+    osrmVolume: env("MAP_DATA_RESTORE_OSRM_VOLUME", "open-ethiopia-map_osrm_data"),
+    skipOsrm: envBool("MAP_DATA_RESTORE_SKIP_OSRM", false),
+  },
+
+  gazetteerSync: {
+    snapshotRoot: path.resolve(
+      env("MAP_GAZETTEER_SNAPSHOT_ROOT", path.resolve(dataBackupRoot, "db-sync")),
+    ),
+    snapshotExecute: envBool("MAP_GAZETTEER_SNAPSHOT_EXECUTE", false),
+    snapshotLabel: env("MAP_GAZETTEER_SNAPSHOT_LABEL", "local-compose"),
+    syncExecute: envBool("MAP_GAZETTEER_SYNC_EXECUTE", false),
+    syncConfirmRemote: envBool("MAP_GAZETTEER_SYNC_CONFIRM_REMOTE", false),
+    syncAllowLocalTarget: envBool("MAP_GAZETTEER_SYNC_ALLOW_LOCAL", false),
+    syncTargetUrl: process.env.MAP_GAZETTEER_SYNC_DATABASE_URL?.trim() || "",
+    syncTargetLabel: env("MAP_GAZETTEER_SYNC_TARGET_LABEL", "vercel-production"),
+    syncStatementTimeoutMs: envClampedInt(
+      "MAP_GAZETTEER_SYNC_STATEMENT_TIMEOUT_MS",
+      600000,
+      1000,
+      3600000,
+    ),
   },
 
   geoSources: {

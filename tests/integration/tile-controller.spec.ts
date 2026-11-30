@@ -45,10 +45,37 @@ function createGlyphResponse() {
   };
   res.send = (data: any) => {
     res.body = data;
+    if (Buffer.isBuffer(data)) res.write(data);
     res.end();
     return res;
   };
   return res;
+}
+
+function parseLengthDelimitedFields(buffer: Buffer): Array<[number, Buffer]> {
+  const fields: Array<[number, Buffer]> = [];
+  let offset = 0;
+  const readVarint = (): number => {
+    let value = 0;
+    let shift = 0;
+    let byte = 0;
+    do {
+      byte = buffer[offset++];
+      value += (byte & 0x7f) * 2 ** shift;
+      shift += 7;
+    } while (byte & 0x80);
+    return value;
+  };
+  while (offset < buffer.length) {
+    const tag = readVarint();
+    const field = tag >> 3;
+    const wire = tag & 7;
+    if (wire !== 2) throw new Error(`Unexpected protobuf wire type ${wire}`);
+    const length = readVarint();
+    fields.push([field, buffer.subarray(offset, offset + length)]);
+    offset += length;
+  }
+  return fields;
 }
 
 describe("TileController (Self-Hosted Vector & Cached Raster Tiles)", () => {
@@ -155,11 +182,40 @@ describe("TileController (Self-Hosted Vector & Cached Raster Tiles)", () => {
     expect(res.body).toContain("Invalid glyph range");
   });
 
-  it("should serve the Ethiopic glyph range required by map labels", async () => {
-    // A 404 here makes MapLibre abort symbol placement and leaves the entire
-    // map blank at zooms where those labels are active.
+  it.each(["0-255", "4864-5119"])(
+    "should serve the real self-hosted %s glyph range required by map labels",
+    async (range) => {
+      // An empty stack here still returns 200, but MapLibre has no glyphs to
+      // place: POI icons render while every location name stays hidden.
+      const req: any = {
+        params: { fontstack: "Noto Sans Regular", range: `${range}.pbf` },
+      };
+      const res = createGlyphResponse();
+      const chunks: Buffer[] = [];
+      const finished = new Promise<void>((resolve) => res.on("finish", resolve));
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+
+      await tileController.serveGlyphs(req, res, () => {});
+      await finished;
+
+      const body = Buffer.concat(chunks);
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["x-glyph-source"]).toBe("self-hosted");
+      expect(res.headers["content-type"]).toBe("application/x-protobuf");
+      expect(body.length).toBeGreaterThan(50_000);
+
+      const stacks = parseLengthDelimitedFields(body);
+      expect(stacks).toHaveLength(1);
+      const stack = parseLengthDelimitedFields(stacks[0][1]);
+      expect(stack.filter(([field]) => field === 3).length).toBeGreaterThan(100);
+    },
+  );
+
+  it("should serve an empty glyph stack for an unshipped range instead of 404", async () => {
+    // OSM names contain CJK/Korean text and punctuation outside the bundled
+    // ranges. A 404 for any of them blanks the map at POI zoom levels.
     const req: any = {
-      params: { fontstack: "Noto Sans Regular", range: "4864-5119.pbf" },
+      params: { fontstack: "Noto Sans Regular", range: "8192-8447.pbf" },
     };
     const res = createGlyphResponse();
     const chunks: Buffer[] = [];
@@ -170,9 +226,47 @@ describe("TileController (Self-Hosted Vector & Cached Raster Tiles)", () => {
     await finished;
 
     expect(res.statusCode).toBe(200);
+    expect(res.headers["x-glyph-source"]).toBe("self-hosted-empty-range");
     expect(res.headers["content-type"]).toBe("application/x-protobuf");
-    expect(chunks.length).toBeGreaterThan(0);
-    expect(Buffer.concat(chunks).length).toBeGreaterThan(0);
+
+    const stacks = parseLengthDelimitedFields(Buffer.concat(chunks));
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0][0]).toBe(1);
+    const stack = parseLengthDelimitedFields(stacks[0][1]);
+    expect(stack.map(([field]) => field)).toEqual([1, 2]);
+    expect(stack[0][1].toString("utf8")).toBe("Noto Sans Regular");
+    expect(stack[1][1].toString("utf8")).toBe("8192-8447");
+  });
+
+  it("should serve the self-hosted POI sprite JSON and PNG", async () => {
+    for (const [file, contentType] of [
+      ["poi@2x.json", "application/json; charset=utf-8"],
+      ["poi@2x.png", "image/png"],
+    ]) {
+      const req: any = { params: { file } };
+      const res = createGlyphResponse();
+      const chunks: Buffer[] = [];
+      const finished = new Promise<void>((resolve) => res.on("finish", resolve));
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+
+      await tileController.serveSprite(req, res, () => {});
+      await finished;
+
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["content-type"]).toBe(contentType);
+      expect(res.headers["x-sprite-source"]).toBe("self-hosted");
+      expect(Buffer.concat(chunks).length).toBeGreaterThan(0);
+    }
+  });
+
+  it("should reject path traversal in sprite asset names", async () => {
+    const req: any = { params: { file: "../secret@2x.json" } };
+    const res = createMockResponse();
+
+    await tileController.serveSprite(req, res, () => {});
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toContain("Invalid sprite asset");
   });
 
   function roadLayer(style: any, id: string): any {
@@ -209,9 +303,11 @@ describe("TileController (Self-Hosted Vector & Cached Raster Tiles)", () => {
     }
     expect(res.body.metadata["openethiopiamap:main-roads"]).toBe("uniform");
     expect(res.headers["cache-control"]).toContain("no-store");
-    // Neutral mapcn-like palette: no bright water or green parks.
+    // Neutral mapcn-like palette: roads stay uniform, and parks get only a
+    // subtle dark-green tint so open/public areas read without bright colors.
     expect(roadLayer(res.body, "water").paint["fill-color"]).toBe("#2c353c");
-    expect(roadLayer(res.body, "landuse-park").paint["fill-color"]).toBe("#0e0e0e");
+    expect(roadLayer(res.body, "landuse-park").paint["fill-color"]).toBe("#14201a");
+    expect(roadLayer(res.body, "background").paint["background-color"]).toBe("#0e0e0e");
     expect(roadLayer(res.body, "waterway").paint["line-color"]).toBe("#3f5a6d");
   });
 

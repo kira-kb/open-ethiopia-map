@@ -1,0 +1,12 @@
+[Unit]
+Description=Open Ethiopia Map portable data backup
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/open-ethiopia-map
+Environment=MAP_DATA_BACKUP_EXECUTE=true
+# Optional local or mounted destination:
+# Environment=MAP_DATA_BACKUP_COPY_TO=/mnt/backups/open-ethiopia-map
+ExecStart=/usr/bin/npm run data:backup

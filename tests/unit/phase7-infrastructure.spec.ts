@@ -193,6 +193,36 @@ describe("Phase 7 — health endpoints", () => {
     expect(res.body.checks.routeProviders.providers["unconfigured-unhealthy"].required).toBe(false);
   });
 
+  it("reports 200 degraded when optional dependencies are unavailable", async () => {
+    const configured = config.routeProvider.primary;
+    const controller = new HealthController(
+      {
+        checkHealthDetails: async () => new Map([
+          [configured, {
+            healthy: false,
+            consecutiveFailures: 3,
+            lastCheckedAt: new Date(),
+          }],
+        ]),
+      } as any,
+      {
+        database: { ping: async () => ({ healthy: true, latencyMs: 2 }) },
+        cache: { getState: () => "unavailable" },
+        eventBridge: { getState: () => "unavailable" },
+      },
+    );
+    const res = makeJsonResponse();
+
+    await controller.ready({} as any, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.status).toBe("degraded");
+    expect(res.body.checks.postgres.status).toBe("healthy");
+    expect(res.body.checks.redis.status).toBe("unhealthy");
+    expect(res.body.checks.eventBridge.status).toBe("unhealthy");
+    expect(res.body.checks.routeProviders.status).toBe("degraded");
+  });
+
   it("returns 503 when the database probe fails", async () => {
     const controller = new HealthController(undefined, {
       database: { ping: async () => { throw new Error("connection refused"); } },

@@ -23,6 +23,7 @@ const record: GazetteerLocationRecord = {
   id: "loc-addis",
   name: "Addis Ababa",
   aliases: ["አዲስ አበባ", "Addis"],
+  matchedAlias: "Addis",
   latitude: 9.0155524,
   longitude: 38.7925776,
   language: "am",
@@ -54,6 +55,7 @@ describe("Gazetteer autocomplete source", () => {
     expect(results[0]).toMatchObject({
       id: "loc-addis",
       title: "Addis Ababa",
+      matchedName: "Addis",
       source: "GAZETTEER",
       language: "am",
       locationType: "city",
@@ -61,6 +63,39 @@ describe("Gazetteer autocomplete source", () => {
       verified: true,
       score: 0.95,
       aliases: ["አዲስ አበባ", "Addis"],
+    });
+  });
+
+  it("uses the matched English alias for an Amharic-primary Gondar result", async () => {
+    const gondarRecord: GazetteerLocationRecord = {
+      id: "loc-gondar-meskel",
+      name: "መስቀል አደባባይ",
+      aliases: ["Meskel Square", "መስቀል አደባባይ"],
+      matchedAlias: "Meskel Square",
+      latitude: 12.6102971,
+      longitude: 37.4701111,
+      language: "en",
+      verified: false,
+      relevance: 0.75,
+    };
+    const reader: IGazetteerLocationReader = {
+      async searchLocations() {
+        return [gondarRecord];
+      },
+    };
+
+    const results = await new GazetteerLocationsSource(reader, logger).search({
+      query: "Meskel Square",
+      limit: 5,
+      language: "en",
+      bbox: { minLatitude: 12.48, minLongitude: 37.38, maxLatitude: 12.68, maxLongitude: 37.56 },
+    });
+
+    expect(results[0]).toMatchObject({
+      title: "መስቀል አደባባይ",
+      matchedName: "Meskel Square",
+      language: "en",
+      aliases: ["Meskel Square", "መስቀል አደባባይ"],
     });
   });
 

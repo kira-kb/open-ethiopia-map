@@ -1,7 +1,11 @@
+import type { Metadata } from "next";
 import React, { Suspense } from "react";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
+import { PAGE_SEO, pageMetadata } from "@/lib/seo";
 import { PlaygroundClient } from "./playground-client";
+
+export const metadata: Metadata = pageMetadata(PAGE_SEO.playground);
 
 function PlaygroundFallback() {
   return (

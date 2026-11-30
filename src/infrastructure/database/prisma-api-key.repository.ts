@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { PrismaClient } from "../../../node_modules/.prisma/map-client";
+import { PrismaClient } from "../../generated/map-client";
 import { ApiKey, ApiKeyPermission, ApiKeyRole, ApiKeyProps } from "../../domain/entities/api-key.entity";
 import {
   IApiKeyRepository,

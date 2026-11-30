@@ -54,6 +54,29 @@ function permissionsForRole(role: PortalRole): string[] {
   return Array.from(role === "public" ? PUBLIC_PERMISSION_SET : SERVICE_PERMISSION_SET);
 }
 
+function editablePermissionSet(role: KeyRole): ReadonlySet<string> {
+  if (role === "public") return PUBLIC_PERMISSION_SET;
+  if (role === "service") return SERVICE_PERMISSION_SET;
+  return new Set([...SERVICE_PERMISSION_SET, "admin:keys"]);
+}
+
+function keyDetailsText(item: ApiKeyItem): string {
+  return JSON.stringify({
+    id: item.id,
+    name: item.name,
+    tenantId: item.tenantId ?? "default",
+    keyPrefix: item.keyPrefix ?? null,
+    role: item.role,
+    permissions: item.permissions ?? [],
+    rateLimit: item.rateLimit,
+    allowedOrigins: item.allowedOrigins ?? ["*"],
+    isActive: item.isActive,
+    createdAt: item.createdAt,
+    lastUsedAt: item.lastUsedAt ?? null,
+    expiresAt: item.expiresAt ?? null,
+  }, null, 2);
+}
+
 function formatDate(value?: string | null): string {
   if (!value) return "—";
   const date = new Date(value);
@@ -93,6 +116,11 @@ export default function PortalPage() {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
+  const [editingKey, setEditingKey] = useState<ApiKeyItem | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editRate, setEditRate] = useState(600);
+  const [editOrigins, setEditOrigins] = useState("*");
+  const [editPermissions, setEditPermissions] = useState<string[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
   const [newKeyRole, setNewKeyRole] = useState<PortalRole>("public");
@@ -181,11 +209,37 @@ export default function PortalPage() {
     });
   }
 
+  function toggleEditPermission(permission: string) {
+    if (!editingKey) return;
+    const allowed = editablePermissionSet(editingKey.role);
+    if (!allowed.has(permission)) return;
+
+    setEditPermissions((current) => {
+      const preserved = current.filter((item) => !allowed.has(item));
+      const selected = new Set(current.filter((item) => allowed.has(item)));
+      if (selected.has(permission)) selected.delete(permission);
+      else selected.add(permission);
+      return [...preserved, ...Array.from(allowed).filter((item) => selected.has(item))];
+    });
+  }
+
+  function openEditor(item: ApiKeyItem) {
+    setAuthError(null);
+    setOneTimeSecret(null);
+    setShowCreate(false);
+    setEditingKey(item);
+    setEditName(item.name);
+    setEditRate(item.rateLimit);
+    setEditOrigins((item.allowedOrigins ?? []).join(", ") || "*");
+    setEditPermissions([...(item.permissions ?? [])]);
+  }
+
   function signOut() {
     setToken(null);
     setKeys([]);
     setAuthError(null);
     setOneTimeSecret(null);
+    setEditingKey(null);
     localStorage.removeItem(TOKEN_STORAGE_KEY);
   }
 
@@ -302,6 +356,43 @@ export default function PortalPage() {
     }
   }
 
+  async function handleSaveEdit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!token || !editingKey || !editName.trim() || editPermissions.length === 0) return;
+
+    setLoading(true);
+    setAuthError(null);
+
+    try {
+      const response = await fetch(`${base}/api/v1/admin/api-keys/${encodeURIComponent(editingKey.id)}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          name: editName.trim(),
+          rateLimit: Number(editRate),
+          allowedOrigins: parseList(editOrigins).length ? parseList(editOrigins) : ["*"],
+          permissions: editPermissions,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        setAuthError(messageFrom(data, "Could not update the key."));
+        return;
+      }
+
+      setEditingKey(null);
+      notify(`Updated key: ${data.key?.name || editName.trim()}`);
+      await fetchKeys(token, base);
+    } catch {
+      setAuthError("Could not reach the API server.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function handleRotateKey(item: ApiKeyItem) {
     if (!token) return;
     if (!window.confirm(`Rotate secret for "${item.name}"? The previous secret stops working immediately.`)) return;
@@ -345,13 +436,15 @@ export default function PortalPage() {
     }
   }
 
-  async function copyText(value: string, id: string) {
+  async function copyText(value: string, id: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(id);
       window.setTimeout(() => setCopied(null), 1400);
+      return true;
     } catch {
       setCopied(null);
+      return false;
     }
   }
 
@@ -433,6 +526,7 @@ export default function PortalPage() {
                 className="dev-button"
                 onClick={() => {
                   setShowCreate((prev) => !prev);
+                  setEditingKey(null);
                   setOneTimeSecret(null);
                 }}
               >
@@ -445,7 +539,7 @@ export default function PortalPage() {
           </div>
           <p className="dev-lede">
             Issue origin-restricted browser keys (<code>pk_live_…</code>) and server-side service keys (<code>sk_live_…</code>).
-            Secrets are shown once on creation or rotation.
+            Copy stored key details or edit name, scopes, origins, and limit at any time. Full secrets are shown once on creation or rotation.
           </p>
         </header>
 
@@ -612,6 +706,129 @@ export default function PortalPage() {
           </section>
         ) : null}
 
+        {/* Edit Key Form Drawer */}
+        {editingKey ? (
+          <section className="dev-card dev-stack" style={{ marginBottom: "1.5rem", border: "1px solid var(--border)" }}>
+            <div className="dev-inline" style={{ justifyContent: "space-between" }}>
+              <div>
+                <span className="dev-eyebrow">Edit API Key</span>
+                <h2 className="dev-section-title" style={{ marginTop: "0.25rem" }}>{editingKey.name}</h2>
+              </div>
+              <button type="button" className="dev-copy" onClick={() => setEditingKey(null)}>Close</button>
+            </div>
+
+            <div className="dev-note" style={{ fontSize: "0.78rem" }}>
+              Key type and tenant are fixed after creation. The full secret is only available at creation or rotation;
+              the stored prefix is <code>{editingKey.keyPrefix || "—"}</code>. Existing wildcard or admin scopes are preserved when hidden.
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="dev-stack">
+              <div className="dev-grid dev-grid-2" style={{ gap: "0.85rem" }}>
+                <div>
+                  <label className="dev-label" htmlFor="edit-key-name">Key Name *</label>
+                  <input
+                    id="edit-key-name"
+                    className="dev-input"
+                    value={editName}
+                    onChange={(event) => setEditName(event.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="dev-label" htmlFor="edit-key-rate">Rate Limit (req/min)</label>
+                  <input
+                    id="edit-key-rate"
+                    className="dev-input"
+                    type="number"
+                    min={1}
+                    value={editRate}
+                    onChange={(event) => setEditRate(Number(event.target.value))}
+                  />
+                </div>
+                <div>
+                  <label className="dev-label" htmlFor="edit-key-role">Key Type (fixed)</label>
+                  <input id="edit-key-role" className="dev-input" value={editingKey.role} readOnly disabled />
+                </div>
+                <div>
+                  <label className="dev-label" htmlFor="edit-key-tenant">Tenant ID (fixed)</label>
+                  <input
+                    id="edit-key-tenant"
+                    className="dev-input"
+                    value={editingKey.tenantId || "default"}
+                    readOnly
+                    disabled
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="dev-label" htmlFor="edit-key-origins">Allowed Origins (comma-separated)</label>
+                <input
+                  id="edit-key-origins"
+                  className="dev-input"
+                  value={editOrigins}
+                  onChange={(event) => setEditOrigins(event.target.value)}
+                  placeholder="* or https://app.example.com, http://localhost:3000"
+                />
+              </div>
+
+              <div className="dev-stack" style={{ gap: "0.5rem" }}>
+                <span className="dev-label">Scopes</span>
+                <p className="dev-muted" style={{ margin: 0, fontSize: "0.74rem" }}>
+                  Public keys can only use browser-safe scopes. Server-only scopes are available to service and admin keys.
+                </p>
+                <div className="dev-permission-groups">
+                  {PERMISSION_GROUPS.map((group) => (
+                    <div key={group.title} className="dev-permission-group">
+                      <span className="dev-label" style={{ marginBottom: 0 }}>{group.title}</span>
+                      <span className="dev-muted" style={{ fontSize: "0.74rem" }}>{group.note}</span>
+                      <div className="dev-permission-options">
+                        {group.values.map((permission) => {
+                          const disabled = !editablePermissionSet(editingKey.role).has(permission);
+                          return (
+                            <label
+                              key={permission}
+                              className="dev-permission-option"
+                              data-disabled={disabled}
+                              htmlFor={`edit-permission-${permission}`}
+                            >
+                              <input
+                                id={`edit-permission-${permission}`}
+                                type="checkbox"
+                                checked={editPermissions.includes(permission)}
+                                disabled={disabled}
+                                onChange={() => toggleEditPermission(permission)}
+                              />
+                              <code>{permission}</code>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="dev-inline" style={{ justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  className="dev-button dev-button-secondary"
+                  onClick={() => setEditingKey(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="dev-button"
+                  disabled={loading || !editName.trim() || editPermissions.length === 0}
+                >
+                  {loading ? "Saving…" : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </section>
+        ) : null}
+
         {/* Filter Bar + Key Inventory */}
         <section className="dev-stack">
           <div className="dev-filter-bar" style={{ marginBottom: 0 }}>
@@ -687,6 +904,17 @@ export default function PortalPage() {
                       <td className="dev-muted">{formatDate(item.createdAt)}</td>
                       <td>
                         <div className="dev-inline" style={{ flexWrap: "nowrap" }}>
+                          <button
+                            type="button"
+                            className="dev-copy"
+                            title="Copy stored key details; the full secret is not retained"
+                            onClick={() => void copyText(keyDetailsText(item), `details-${item.id}`)}
+                          >
+                            {copied === `details-${item.id}` ? "Copied" : "Copy details"}
+                          </button>
+                          <button type="button" className="dev-copy" onClick={() => openEditor(item)}>
+                            Edit
+                          </button>
                           <button type="button" className="dev-copy" onClick={() => void handleToggleStatus(item)}>
                             {item.isActive ? "Disable" : "Enable"}
                           </button>

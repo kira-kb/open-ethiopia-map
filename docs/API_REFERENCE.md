@@ -52,13 +52,13 @@ curl -X POST "http://localhost:8084/api/v1/map/route" \
 
 ## 2. Authentication & Authorization
 
-Every API request except `/`, `/health`, `/health/live`, `/health/ready`, `/metrics`, `/docs`, `/playground`, `/portal`, admin login, and public tile/style/font assets requires a valid API key.
+Every API request except `/`, `/health`, `/health/live`, `/health/ready`, `/metrics`, `/docs`, `/playground`, `/portal`, admin login, and public tile/style/font/sprite assets requires a valid API key.
 
 ### Supplying the Key
 Protected endpoints accept only:
 1. **Header (Recommended)**: `X-API-Key: $MAP_SERVICE_KEY`
 2. **Bearer Authorization**: `Authorization: Bearer $MAP_SERVICE_KEY`
-3. **Public rendering assets only**: `?key=$MAP_PUBLIC_KEY` on `/api/v1/map/tiles/*`, `/api/v1/map/styles/*`, and `/api/v1/map/fonts/*`. These assets also work without a key because MapLibre cannot set headers.
+3. **Public rendering assets only**: `?key=$MAP_PUBLIC_KEY` on `/api/v1/map/tiles/*`, `/api/v1/map/styles/*`, `/api/v1/map/fonts/*`, and `/api/v1/map/sprites/*`. These assets also work without a key because MapLibre cannot set headers.
 
 Query-string keys are rejected on all other endpoints. Browser-safe public keys (`pk_live_...`) are restricted to `search:read`, `tiles:read`, `route:read`, `route:write`, and `matrix:read`. The two write/compute permissions permit only non-persisting route and matrix calculations for the developer playground; they do not allow sessions, saved places, dispatch, telemetry, matching, ingest, POI mutation, scraper runs, or admin APIs. Public keys can read `GET /api/v1/map/scrapers` and `GET /api/v1/map/scrapers/status` because those are `search:read` lookups. Public keys must have an explicit allowed-origin list. Admin creation rejects any public key with a permission outside that set. `/api/v1/admin/*` requires an admin session token; API keys do not unlock it. `X-User-Id` is ignored on public keys; only `service` and `admin` keys may assert an end-user identity.
 
@@ -67,7 +67,7 @@ Access is granted by explicit permission, not by role name alone.
 
 | Permission | Example endpoints |
 |---|---|
-| `tiles:read` | `/tiles/*`, `/styles/*`, `/fonts/*` |
+| `tiles:read` | `/tiles/*`, `/styles/*`, `/fonts/*`, `/sprites/*` |
 | `search:read` | `/autocomplete`, `/nearby`, `/reverse-geocode`, `/places/:id`, `/places/:id/hierarchy`, `/scrapers` (list) |
 | `route:write` | `POST /route` (compute-only; browser-safe public keys may use it) |
 | `matrix:read` | `POST /matrix` (compute-only; browser-safe public keys may use it) |
@@ -555,7 +555,7 @@ Read-only gazetteer lookups by place ID also require `search:read` and an authen
 * **Admin Login**: `POST /api/v1/admin/auth/login` using `MAP_ADMIN_EMAIL` and the password represented by `MAP_ADMIN_PASSWORD_HASH` / `MAP_ADMIN_PASSWORD_SALT`
 * **List Keys**: `GET /api/v1/admin/api-keys` (Bearer token)
 * **Create Key**: `POST /api/v1/admin/api-keys`
-* **Update Key**: `PUT /api/v1/admin/api-keys/:id`
+* **Update Key**: `PUT /api/v1/admin/api-keys/:id` — accepts any subset of `name`, `rateLimit`, `allowedOrigins`, `permissions`, and `isActive`; public keys cannot be given permissions outside the browser-safe set
 * **Rotate Key**: `POST /api/v1/admin/api-keys/:id/rotate`
 * **Revoke Key**: `DELETE /api/v1/admin/api-keys/:id`
 
@@ -570,9 +570,9 @@ Both projections omit report/source paths, source-internal keys, raw notes, and 
 
 ### 3.10 Health & Metrics
 
-* `GET /health` (also `GET /api/v1/map/health`) keeps its existing response shape. `status` is derived from live route-provider checks and the cache/event-bridge connection state: `healthy`, `degraded`, or `unhealthy`. Critical provider failure returns HTTP 503; graceful Redis degradation returns HTTP 200 with `degraded`. PostgreSQL remains reported as `unknown` in this aggregate endpoint by design; use `/health/ready` for the real database probe.
+* `GET /health` (also `GET /api/v1/map/health`) is a basic process summary (`status`, `version`, `uptime`) with `status: "ok"` and HTTP 200. It performs no dependency probes; use `/health/live` for liveness and `/health/ready` for dependency truth.
 * `GET /health/live` is process-only and performs no dependency I/O. It returns HTTP 200 with `status: "live"` while the Node process can serve requests.
-* `GET /health/ready` probes PostgreSQL (`SELECT 1`) and Redis (`PING`) and checks route-provider health. It returns HTTP 200 with `status: "ready"` or `"degraded"`, and HTTP 503 with `status: "not_ready"` plus per-dependency statuses when a required dependency fails. Redis reconnect attempts are intentionally bounded by `MAP_REDIS_MAX_RECONNECT_ATTEMPTS`; an outage longer than that budget can leave Redis and the event bridge unhealthy until the process restarts or the budget is raised. It is a public exact path; query parameters never change authorization.
+* `GET /health/ready` probes PostgreSQL (`SELECT 1`) and Redis (`PING`) and checks the event bridge and route providers. It returns HTTP 200 with `status: "ready"` or `"degraded"`, and HTTP 503 with `status: "not_ready"` only when PostgreSQL is unavailable. Missing Redis, event bridge, or route providers remain truthfully reported as `unhealthy`/`degraded` in `checks` but do not mark the HTTP service not ready. Redis reconnect attempts are intentionally bounded by `MAP_REDIS_MAX_RECONNECT_ATTEMPTS`; an outage longer than that budget can leave Redis and the event bridge unhealthy until the process restarts or the budget is raised. It is a public exact path; query parameters never change authorization.
 * Every response includes `x-correlation-id`. Structured logs include correlation ID, tenant, and a hashed key identifier; these values are never metric labels.
 * `GET /metrics` returns a read-only Prometheus-style text exposition (`text/plain; version=0.0.4`) with no API key. It includes HTTP request counts/latency, route cache/overlay outcomes, provider attempts/failures, telemetry fan-out and ingest latency, matrix/dispatch outcomes, cache operation outcomes, and delivery-event processing/lag counters.
 * Metric labels are bounded and low cardinality. Tenant IDs, API key IDs, delivery/session IDs, cache keys, telemetry cell keys, and raw request paths are never emitted as labels; they remain available only in structured logs where appropriate.

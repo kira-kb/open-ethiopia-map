@@ -22,9 +22,104 @@ const TILE_SERVERS: Record<string, (z: string, x: string, y: string) => string> 
   topo: (z, x, y) => `https://a.tile.opentopomap.org/${z}/${x}/${y}.png`,
 };
 
+/**
+ * Explicit paths let Vercel's Node File Trace bundle the generated sprite
+ * atlas. Dynamic names resolved inside serveSprite are not discoverable.
+ */
+const SPRITE_ASSET_PATHS = [
+  path.join(process.cwd(), "assets", "sprites", "poi.json"),
+  path.join(process.cwd(), "assets", "sprites", "poi.png"),
+  path.resolve(__dirname, "../../../assets", "sprites", "poi.json"),
+  path.resolve(__dirname, "../../../assets", "sprites", "poi.png"),
+];
+
+/**
+ * Explicit glyph paths let Vercel's Node File Trace bundle the checked-in
+ * font ranges. serveGlyphs builds its lookup path from request input, so the
+ * dynamic path alone is not discoverable by the bundler. Without these static
+ * paths the endpoint serves an empty glyph stack and MapLibre skips every
+ * text label while still drawing POI icons.
+ */
+const GLYPH_ASSET_PATHS = [
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "0-255.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "256-511.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "512-767.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "768-1023.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "1024-1279.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "1280-1535.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "1536-1791.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "1792-2047.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "2048-2303.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "2304-2559.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "2560-2815.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "2816-3071.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "3072-3327.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "3328-3583.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "3584-3839.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "3840-4095.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "4096-4351.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "4352-4607.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "4608-4863.pbf"),
+  path.join(process.cwd(), "assets", "fonts", "Noto Sans Regular", "4864-5119.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "0-255.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "256-511.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "512-767.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "768-1023.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "1024-1279.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "1280-1535.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "1536-1791.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "1792-2047.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "2048-2303.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "2304-2559.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "2560-2815.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "2816-3071.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "3072-3327.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "3328-3583.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "3584-3839.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "3840-4095.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "4096-4351.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "4352-4607.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "4608-4863.pbf"),
+  path.resolve(__dirname, "../../../assets", "fonts", "Noto Sans Regular", "4864-5119.pbf"),
+];
+
 function parseBooleanParam(value: unknown): boolean {
   const raw = Array.isArray(value) ? value[0] : value;
   return String(raw ?? "").toLowerCase() === "true";
+}
+
+function encodeProtobufVarint(value: number): Buffer {
+  const bytes: number[] = [];
+  let remaining = value;
+  while (remaining >= 0x80) {
+    bytes.push((remaining & 0x7f) | 0x80);
+    remaining = Math.floor(remaining / 128);
+  }
+  bytes.push(remaining);
+  return Buffer.from(bytes);
+}
+
+function encodeLengthDelimitedField(field: number, payload: Buffer): Buffer {
+  return Buffer.concat([
+    encodeProtobufVarint((field << 3) | 2),
+    encodeProtobufVarint(payload.length),
+    payload,
+  ]);
+}
+
+/**
+ * MapLibre aborts symbol placement for an entire vector tile when a requested
+ * glyph range returns 404. The bundled font covers Latin, Amharic and common
+ * ranges, but OSM names also contain CJK/Korean text and punctuation outside
+ * that set. Returning a valid empty glyph stack makes those labels get skipped
+ * instead of blanking every layer on the map.
+ */
+export function buildEmptyGlyphPbf(fontstack: string, range: string): Buffer {
+  const stack = Buffer.concat([
+    encodeLengthDelimitedField(1, Buffer.from(fontstack, "utf8")),
+    encodeLengthDelimitedField(2, Buffer.from(range, "utf8")),
+  ]);
+  return encodeLengthDelimitedField(1, stack);
 }
 
 export interface RasterTileCache {
@@ -245,13 +340,21 @@ export class TileController {
 
       const relative = path.join("fonts", fontstack, `${range}.pbf`);
       const glyphPath = [
+        ...GLYPH_ASSET_PATHS.filter((candidate) => candidate.endsWith(relative)),
         path.join(process.cwd(), "assets", relative),
         path.join("/app", "assets", relative),
         path.resolve(__dirname, "../../../assets", relative),
       ].find((candidate) => fs.existsSync(candidate));
 
       if (!glyphPath) {
-        res.status(404).send("Glyph range not found");
+        // Never 404: unsupported scripts and punctuation must not take down
+        // the whole vector tile. Serve an empty stack so MapLibre simply
+        // omits those labels while every other layer keeps rendering.
+        res.setHeader("Content-Type", "application/x-protobuf");
+        res.setHeader("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.setHeader("X-Glyph-Source", "self-hosted-empty-range");
+        res.send(buildEmptyGlyphPbf(fontstack, range));
         return;
       }
 
@@ -260,6 +363,45 @@ export class TileController {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.setHeader("X-Glyph-Source", "self-hosted");
       fs.createReadStream(glyphPath).pipe(res);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  /**
+   * Serve the self-hosted POI sprite used by MapLibre symbol layers.
+   * MapLibre adds `@2x` for high-DPI screens; the generated sheet is already
+   * a 2x atlas, so both names resolve to the same local files.
+   * GET /api/v1/map/sprites/:file
+   */
+  async serveSprite(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const requested = String(req.params.file || "");
+      const match = /^([A-Za-z0-9_-]+)(?:@2x)?\.(json|png)$/.exec(requested);
+      if (!match) {
+        res.status(400).send("Invalid sprite asset");
+        return;
+      }
+
+      const [, name, extension] = match;
+      const fileName = `${name}.${extension}`;
+      const spritePath = [
+        ...SPRITE_ASSET_PATHS.filter((candidate) => candidate.endsWith(fileName)),
+        path.join(process.cwd(), "assets", "sprites", fileName),
+        path.join("/app", "assets", "sprites", fileName),
+        path.resolve(__dirname, "../../../assets", "sprites", fileName),
+      ].find((candidate) => fs.existsSync(candidate));
+
+      if (!spritePath) {
+        res.status(404).send("Sprite asset not found");
+        return;
+      }
+
+      res.setHeader("Content-Type", extension === "json" ? "application/json; charset=utf-8" : "image/png");
+      res.setHeader("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("X-Sprite-Source", "self-hosted");
+      fs.createReadStream(spritePath).pipe(res);
     } catch (err) {
       next(err);
     }

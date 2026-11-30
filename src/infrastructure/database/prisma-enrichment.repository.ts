@@ -1,4 +1,4 @@
-import { PrismaClient } from "../../../node_modules/.prisma/map-client";
+import { PrismaClient } from "../../generated/map-client";
 import { ILocationEnrichmentRepository } from "../../domain/entities/location-enrichment-repository.interface";
 import { LocationEnrichment } from "../../domain/entities/location-enrichment.entity";
 import { Logger } from "../../domain/interfaces";

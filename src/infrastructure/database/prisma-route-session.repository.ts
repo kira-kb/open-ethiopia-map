@@ -1,4 +1,4 @@
-import { PrismaClient } from "../../../node_modules/.prisma/map-client";
+import { PrismaClient } from "../../generated/map-client";
 import {
   IRouteSessionRepository,
   SaveRouteSessionData,

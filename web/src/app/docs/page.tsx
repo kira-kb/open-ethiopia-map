@@ -56,8 +56,8 @@ const GUIDES: Array<{ id: GuideId; label: string; eyebrow: string; title: string
   {
     id: "maps",
     label: "3. Map Styles & Tiles",
-    eyebrow: "MapLibre GL",
-    title: "Map Styles, Vector Tiles & Glyphs",
+    eyebrow: "Map Rendering",
+    title: "Map Styles, Vector Tiles & Labels",
     subtitle: "Render fast, bilingual Ethiopian maps in English or Amharic.",
   },
   {
@@ -302,7 +302,7 @@ export default function DocsPage() {
                     <p className="dev-muted" style={{ margin: 0 }}>
                       Send credentials using <code>X-API-Key: &lt;key&gt;</code> or{" "}
                       <code>Authorization: Bearer &lt;key&gt;</code>. Query-string keys (<code>?key=...</code>) are
-                      only accepted for public map styles, tiles, and fonts.
+                      only accepted for public map styles, tiles, fonts, and sprites.
                     </p>
                   </div>
 
@@ -341,18 +341,20 @@ export default function DocsPage() {
                 <div className="dev-stack" style={{ gap: "1.5rem" }}>
                   <div className="dev-card dev-stack">
                     <p className="dev-muted" style={{ margin: 0 }}>
-                      Self-hosted MapLibre v8 styles support 2 vector themes (<code>dark</code> and <code>light</code>),
+                      Self-hosted map styles support 2 vector themes (<code>dark</code> and <code>light</code>),
                       bilingual labels (<code>lang=en</code> or <code>lang=am</code>), and optional main-road
                       highlighting (<code>showMainRoads=true</code>). Use the Satellite toggle on the preview for real
                       raster imagery from <code>/api/v1/map/tiles/satellite/&#123;z&#125;/&#123;x&#125;/&#123;y&#125;.png</code>.
                       When Satellite is selected, zoom is capped at 19 because that is the last level with real imagery;
-                      switching back to Map restores the higher vector-tile zoom limit.
+                      switching back to Map restores the higher vector-tile zoom limit. The Home page also includes a
+                      live Addis Ababa place plot that calls <code>/api/v1/map/autocomplete</code> with an inclusive
+                      coordinate bbox and the embedded public key.
                     </p>
                     <DeveloperMap styleUrl={STYLE_URL} center={[38.7578, 8.9806]} zoom={12.2} minHeight={360} />
                   </div>
 
                   <div className="dev-card dev-stack">
-                    <h2 className="dev-section-title">MapLibre GL Initialization</h2>
+                    <h2 className="dev-section-title">Map Initialization</h2>
                     <CodeBlock
                       code={`const map = new maplibregl.Map({
   container: "map",

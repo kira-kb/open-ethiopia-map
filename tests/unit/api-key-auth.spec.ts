@@ -43,6 +43,7 @@ function keyProps(overrides: Partial<ApiKeyProps> = {}): ApiKeyProps {
 
 class FakeKeyRepository implements IApiKeyRepository {
   readonly usage: Array<{ id: string; context: any }> = [];
+  readonly updates: Array<{ id: string; dto: UpdateApiKeyDto; actor?: string }> = [];
   private secrets = new Map<string, string>();
   private keys = new Map<string, ApiKey>();
 
@@ -77,8 +78,16 @@ class FakeKeyRepository implements IApiKeyRepository {
     throw new Error("not used");
   }
 
-  async update(_id: string, _dto: UpdateApiKeyDto): Promise<ApiKey | null> {
-    return null;
+  async update(id: string, dto: UpdateApiKeyDto, actor?: string): Promise<ApiKey | null> {
+    this.updates.push({ id, dto, actor });
+    const key = this.keys.get(id);
+    if (!key) return null;
+    if (dto.name !== undefined) key.name = dto.name;
+    if (dto.rateLimit !== undefined) key.rateLimit = dto.rateLimit;
+    if (dto.allowedOrigins !== undefined) key.allowedOrigins = dto.allowedOrigins;
+    if (dto.permissions !== undefined) key.permissions = dto.permissions;
+    if (dto.isActive !== undefined) key.isActive = dto.isActive;
+    return key;
   }
 
   async revoke(id: string): Promise<boolean> {
@@ -184,6 +193,7 @@ describe("API key permissions and authentication", () => {
       }),
     );
     expect(publicKey.canAccessPath("/api/v1/map/tiles/vector/1/2/3.pbf", "GET")).toBe(true);
+    expect(publicKey.canAccessPath("/api/v1/map/sprites/poi@2x.png", "GET")).toBe(true);
     expect(publicKey.canAccessPath("/api/v1/map/autocomplete", "GET")).toBe(true);
     expect(publicKey.canAccessPath("/api/v1/map/route", "POST")).toBe(true);
     expect(publicKey.canAccessPath("/api/v1/map/matrix", "POST")).toBe(true);
@@ -261,11 +271,12 @@ describe("API key middleware", () => {
     expect(suspicious.statusCode).toBe(401);
   });
 
-  it("allows public tile, style, and font assets without a browser-visible key", async () => {
+  it("allows public tile, style, font, and sprite assets without a browser-visible key", async () => {
     for (const path of [
       "/api/v1/map/styles/dark.json",
       "/api/v1/map/tiles/vector/1/2/3.pbf",
       "/api/v1/map/fonts/Noto Sans Regular/0-255.pbf",
+      "/api/v1/map/sprites/poi@2x.json",
     ]) {
       const res = makeRes();
       expect(await runMiddleware(middleware, makeReq(path), res)).toBe(true);
@@ -351,6 +362,73 @@ describe("API key middleware", () => {
 
     expect(res.statusCode).toBe(400);
     expect(res.body).toMatchObject({ error: "Public API keys may only have browser-safe permissions" });
+  });
+
+  describe("Admin API key updates", () => {
+    let repo: FakeKeyRepository;
+    let controller: AdminPortalController;
+
+    beforeEach(() => {
+      repo = new FakeKeyRepository();
+      controller = new AdminPortalController(repo, {} as any);
+    });
+
+    it("updates name, rate limit, origins, and permissions", async () => {
+      repo.add(
+        new ApiKey(keyProps({ id: "key_editable", permissions: ["tiles:read"] })),
+        "test_sk_editable",
+      );
+      const req = makeReq("/api/v1/admin/api-keys/key_editable", { method: "PUT" });
+      (req as any).params = { id: "key_editable" };
+      (req as any).body = {
+        name: "Renamed service key",
+        rateLimit: 321,
+        allowedOrigins: ["https://app.example.com"],
+        permissions: ["search:read", "route:write"],
+      };
+      (req as any).adminUser = { email: "admin@example.com" };
+      const res = makeRes();
+
+      await controller.updateKey(req as any, res as any);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.key).toMatchObject({
+        name: "Renamed service key",
+        rateLimit: 321,
+        allowedOrigins: ["https://app.example.com"],
+        permissions: ["search:read", "route:write"],
+      });
+      expect(repo.updates[0]).toMatchObject({
+        id: "key_editable",
+        actor: "admin@example.com",
+        dto: {
+          name: "Renamed service key",
+          rateLimit: 321,
+          allowedOrigins: ["https://app.example.com"],
+          permissions: ["search:read", "route:write"],
+        },
+      });
+    });
+
+    it("rejects updating a public key with private permissions", async () => {
+      const publicKey = new ApiKey(keyProps({
+        id: "key_public_update",
+        role: "public",
+        permissions: ["tiles:read"],
+      }));
+      repo.add(publicKey, "test_pk_editable");
+      const req = makeReq("/api/v1/admin/api-keys/key_public_update", { method: "PUT" });
+      (req as any).params = { id: "key_public_update" };
+      (req as any).body = { permissions: ["tiles:read", "saved-places:write"] };
+      const res = makeRes();
+
+      await controller.updateKey(req as any, res as any);
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toMatchObject({ error: "Public API keys may only have browser-safe permissions" });
+      expect(repo.updates).toHaveLength(0);
+      expect(publicKey.permissions).toEqual(["tiles:read"]);
+    });
   });
 
   it("enforces public-key origin restrictions", async () => {

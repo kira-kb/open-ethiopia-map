@@ -51,6 +51,13 @@ function osmValueToCategory(osmValue?: string, osmKey?: string): string | undefi
   return osmKey ? `${osmKey}.${osmValue}` : osmValue;
 }
 
+/** Normalized OSM object identity shared with canonical gazetteer provider records. */
+function osmProviderIdentity(osmType?: string, osmId?: number): string | undefined {
+  if (osmId === undefined || osmId === null) return undefined;
+  const prefix = osmType === "W" ? "way:" : osmType === "R" ? "relation:" : "";
+  return `osm:${prefix}${osmId}`;
+}
+
 export class PhotonGeocodeMapper {
   mapAutocomplete(raw: unknown, source: PlaceSource): Place[] {
     const response = raw as PhotonResponse;
@@ -81,6 +88,7 @@ export class PhotonGeocodeMapper {
         postalCode: props.postcode,
         building: buildingName,
         source,
+        providerPlaceId: osmProviderIdentity(props.osm_type, props.osm_id),
         locationType: mapOsmValueToLocationType(props.osm_value, props.osm_key),
         category: osmValueToCategory(props.osm_value, props.osm_key),
         confidence: 0.7,
@@ -136,6 +144,7 @@ export class PhotonGeocodeMapper {
       country: props.country || "Ethiopia",
       postalCode: props.postcode,
       source: PlaceSource.PHOTON,
+      providerPlaceId: osmProviderIdentity(props.osm_type, props.osm_id),
       confidence: 0.7,
       providerMetadata: {
         sourceProvider: PlaceSource.PHOTON,

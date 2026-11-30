@@ -63,6 +63,7 @@ const MAP_RULES: AccessRule[] = [
   { method: "GET", pattern: /^\/api\/v1\/map\/tiles(?:\/|$)/, permission: "tiles:read" },
   { method: "GET", pattern: /^\/api\/v1\/map\/styles(?:\/|$)/, permission: "tiles:read" },
   { method: "GET", pattern: /^\/api\/v1\/map\/fonts(?:\/|$)/, permission: "tiles:read" },
+  { method: "GET", pattern: /^\/api\/v1\/map\/sprites(?:\/|$)/, permission: "tiles:read" },
   { method: "GET", pattern: /^\/api\/v1\/map\/autocomplete$/, permission: "search:read" },
   { method: "GET", pattern: /^\/api\/v1\/map\/nearby$/, permission: "search:read" },
   { method: "GET", pattern: /^\/api\/v1\/map\/reverse-geocode$/, permission: "search:read" },

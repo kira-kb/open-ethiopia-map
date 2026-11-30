@@ -1,7 +1,7 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { Pool } from "pg";
 
-import { PrismaClient } from "../../../node_modules/.prisma/map-client";
+import { PrismaClient } from "../../generated/map-client";
 import { Logger } from "../../domain/interfaces";
 import { config } from "../config";
 

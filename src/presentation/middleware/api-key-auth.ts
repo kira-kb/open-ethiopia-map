@@ -60,11 +60,12 @@ function isOpenPath(path: string): boolean {
 
 /**
  * Only these browser-facing asset endpoints may carry a key in the query string.
- * MapLibre tile/style/font sources cannot set headers, so this is the sole exception.
+ * MapLibre tile/style/font/sprite sources cannot set headers, so this is the
+ * sole exception.
  */
 function isPublicAssetPath(path: string, method: string): boolean {
   if (method.toUpperCase() !== "GET") return false;
-  return /^\/api\/v1\/map\/(tiles|styles|fonts)(?:\/|$)/.test(path);
+  return /^\/api\/v1\/map\/(tiles|styles|fonts|sprites)(?:\/|$)/.test(path);
 }
 
 function normalizeOrigin(origin: string): string {
@@ -132,7 +133,7 @@ export function createApiKeyAuthMiddleware(
         res.status(401).json({
           error: "Unauthorized",
           message:
-            "API keys in query strings are only accepted for public tile, style, and font endpoints. Use the X-API-Key header or Authorization: Bearer.",
+            "API keys in query strings are only accepted for public tile, style, font, and sprite endpoints. Use the X-API-Key header or Authorization: Bearer.",
         });
         return;
       }

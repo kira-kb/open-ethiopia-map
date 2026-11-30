@@ -1,0 +1,15 @@
+[Unit]
+Description=Bi-monthly Open Ethiopia Map portable data backup
+
+[Timer]
+OnCalendar=*-01-01 03:15:00
+OnCalendar=*-03-01 03:15:00
+OnCalendar=*-05-01 03:15:00
+OnCalendar=*-07-01 03:15:00
+OnCalendar=*-09-01 03:15:00
+OnCalendar=*-11-01 03:15:00
+Persistent=true
+Unit=open-ethiopia-map-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -11,6 +11,10 @@ export interface SearchResult {
   aliases?: string[];
   language?: string;
   matchedName?: string;
+  /** Source-provided canonical gazetteer ID used only for deduplication. */
+  canonicalLocationId?: string;
+  /** Source-provided provider object identity used only for deduplication. */
+  providerIdentity?: string;
   verified?: boolean;
   source: SearchSource;
   score: number;

@@ -15,7 +15,7 @@ The service is designed for **graceful degradation**:
 - If Redis is unavailable, cached reads are treated as misses and recomputed from PostgreSQL/providers.
 - Rate limiting falls back to a bounded in-process limiter when Redis is unavailable, rather than silently opening the limiter.
 - Telemetry writes fail with `503 TELEMETRY_UNAVAILABLE`; Redis is required for that specific feature.
-- The delivery stream bridge marks itself unhealthy, so `/health/ready` fails when it cannot attach to Redis.
+- The delivery stream bridge marks itself degraded or unhealthy in `/health/ready` when it cannot attach to Redis, but it does not make the HTTP service not ready.
 
 An AI agent must never interpret a cache miss as missing canonical data, and must never interpret a healthy HTTP response as proof that Redis is available.
 

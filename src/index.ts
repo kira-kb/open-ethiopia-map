@@ -88,12 +88,19 @@ export async function createApp(): Promise<express.Express> {
   });
 
   // ── Infrastructure ────────────────────────────────────────────
+  const configuredRedisUrl = process.env.MAP_REDIS_URL || process.env.REDIS_URL || "";
+  const isLocalRedisHost = /(?:^|\/\/)(localhost|127\.0\.0\.1|map-redis)(?:[:/]|$)/i.test(configuredRedisUrl);
+  const skipRedisOnVercel = Boolean(process.env.VERCEL) && (!configuredRedisUrl || isLocalRedisHost);
   const cache = new RedisCache(logger, "map:", undefined, metrics);
-  try {
-    await cache.connect();
-    logger.info("Connected to Redis");
-  } catch (err) {
-    logger.warn("Redis unavailable, running without cache", { error: (err as Error).message });
+  if (skipRedisOnVercel) {
+    logger.info("Skipping Redis on Vercel (no external Redis configured); running without cache");
+  } else {
+    try {
+      await cache.connect();
+      logger.info("Connected to Redis");
+    } catch (err) {
+      logger.warn("Redis unavailable, running without cache", { error: (err as Error).message });
+    }
   }
 
   const telemetryAggregator = new RedisTelemetryAggregator(

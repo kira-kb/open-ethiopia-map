@@ -12,6 +12,8 @@ interface GazetteerLocationRow {
   id: string;
   name: string;
   aliases: string[] | null;
+  matched_alias: string | null;
+  provider_identity: string | null;
   latitude: number | string;
   longitude: number | string;
   language: string | null;
@@ -120,6 +122,16 @@ export class PgGazetteerLocationReader implements IGazetteerLocationReader {
             LIMIT ${MAX_ALIASES_PER_RESULT}
           ) alias_row
         ), '{}'::text[]) AS aliases,
+        matched."alias" AS matched_alias,
+        COALESCE((
+          SELECT 'osm:' || pr."providerPlaceId"
+          FROM "LocationProviderRecord" pr
+          WHERE pr."locationId" = l."id"
+            AND pr."source"::text = 'OPEN_STREET_MAP'
+            AND pr."providerPlaceId" IS NOT NULL
+          ORDER BY pr."importedAt" DESC NULLS LAST, pr."providerPlaceId"
+          LIMIT 1
+        ), '') AS provider_identity,
         l."latitude" AS latitude,
         l."longitude" AS longitude,
         l."primaryLanguage" AS language,
@@ -147,6 +159,8 @@ export class PgGazetteerLocationReader implements IGazetteerLocationReader {
           AND (
             lower(a."alias") LIKE ${prefixParam} ESCAPE '\\'
             OR lower(a."normalizedAlias") LIKE ${prefixParam} ESCAPE '\\'
+            OR lower(a."alias") LIKE ${containsParam} ESCAPE '\\'
+            OR lower(a."normalizedAlias") LIKE ${containsParam} ESCAPE '\\'
           )
         ORDER BY a."isPreferred" DESC, a."alias" ASC
         LIMIT 1
@@ -175,6 +189,8 @@ export class PgGazetteerLocationReader implements IGazetteerLocationReader {
           id,
           name,
           aliases: Array.isArray(row.aliases) ? row.aliases.map(text).filter((a): a is string => Boolean(a)) : [],
+          ...(text(row.matched_alias) ? { matchedAlias: text(row.matched_alias) } : {}),
+          ...(text(row.provider_identity) ? { providerIdentity: text(row.provider_identity) } : {}),
           latitude,
           longitude,
           ...(text(row.alias_language) || text(row.language)

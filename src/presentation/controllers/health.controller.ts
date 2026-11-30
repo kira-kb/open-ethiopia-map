@@ -55,7 +55,12 @@ export class HealthController {
     });
   }
 
-  /** Dependency-backed readiness. Uses real database and Redis probes. */
+  /**
+   * Dependency-backed readiness. PostgreSQL is required. Redis, the event
+   * bridge, and route providers are still probed and reported, but their
+   * absence degrades the service instead of making it not ready: this service
+   * is explicitly designed to run without cache or event transport.
+   */
   async ready(_req: Request, res: Response): Promise<void> {
     const checks: Record<string, unknown> = {
       process: { status: "healthy", uptime: this.uptimeSeconds() },
@@ -82,9 +87,7 @@ export class HealthController {
 
     const cacheState = dependencyStatus(this.dependencies.cache?.getState());
     let redisStatus = cacheState;
-    if (!this.dependencies.cache) {
-      ready = false;
-    } else if (this.dependencies.cache.ping) {
+    if (this.dependencies.cache?.ping) {
       try {
         if (!(await this.dependencies.cache.ping())) redisStatus = "unhealthy";
       } catch {
@@ -92,15 +95,13 @@ export class HealthController {
       }
     }
     checks.redis = { status: redisStatus };
-    if (redisStatus === "unhealthy" || redisStatus === "unknown") ready = false;
-    if (redisStatus === "degraded") degraded = true;
+    if (redisStatus !== "healthy") degraded = true;
 
     const bridgeState = this.dependencies.eventBridge?.getState();
     const bridgeStatus = dependencyStatus(bridgeState);
     if (bridgeState) {
       checks.eventBridge = { status: bridgeStatus };
-      if (bridgeStatus === "unhealthy") ready = false;
-      if (bridgeStatus === "degraded" || bridgeStatus === "unknown") degraded = true;
+      if (bridgeStatus !== "healthy") degraded = true;
     }
 
     if (this.routeRegistry) {
@@ -110,8 +111,10 @@ export class HealthController {
           degraded = true;
           checks.routeProviders = { status: "unknown" };
         } else {
-          const required = [config.routeProvider.primary, config.routeProvider.fallback]
-            .filter((name): name is string => Boolean(name));
+          const required = Array.from(new Set(
+            [config.routeProvider.primary, config.routeProvider.fallback]
+              .filter((name): name is string => Boolean(name)),
+          ));
           const requiredNames = new Set(required);
           let providerHealthy = true;
           const providers: Record<string, unknown> = {};
@@ -131,15 +134,15 @@ export class HealthController {
             }
           }
           checks.routeProviders = {
-            status: providerHealthy ? "healthy" : "unhealthy",
+            status: providerHealthy ? "healthy" : "degraded",
             required,
             providers,
           };
-          if (!providerHealthy) ready = false;
+          if (!providerHealthy) degraded = true;
         }
       } catch {
-        checks.routeProviders = { status: "unhealthy" };
-        ready = false;
+        checks.routeProviders = { status: "degraded" };
+        degraded = true;
       }
     }
 
@@ -152,55 +155,12 @@ export class HealthController {
     });
   }
 
-  /** Existing aggregate health endpoint; response shape is intentionally unchanged. */
+  /** Basic process summary. Dependency truth lives in /health/ready. */
   async check(_req: Request, res: Response): Promise<void> {
-    const providerDependencies: Record<string, unknown> = {};
-    let providerHealthy = true;
-    let providerChecked = false;
-
-    if (this.routeRegistry) {
-      try {
-        const results = await this.routeRegistry.checkHealthDetails();
-        providerChecked = results.size > 0;
-        for (const [name, health] of results) {
-          if (!health.healthy) providerHealthy = false;
-          providerDependencies[name] = {
-            status: health.healthy ? "healthy" : "unhealthy",
-            latencyMs: health.latencyMs,
-            consecutiveFailures: health.consecutiveFailures,
-            lastCheckedAt: health.lastCheckedAt.toISOString(),
-          };
-        }
-      } catch (err) {
-        providerHealthy = false;
-        providerDependencies.routeRegistry = {
-          status: "unhealthy",
-          error: (err as Error).message,
-        };
-      }
-    }
-
-    const redisState = this.dependencies.cache?.getState();
-    const bridgeState = this.dependencies.eventBridge?.getState();
-    const redisStatus = dependencyStatus(redisState);
-    const bridgeStatus = dependencyStatus(bridgeState);
-    const unhealthy = providerChecked && !providerHealthy;
-    const degraded =
-      !unhealthy &&
-      (redisStatus !== "healthy" ||
-        (bridgeStatus !== "healthy" && bridgeStatus !== "unknown"));
-    const status = unhealthy ? "unhealthy" : degraded ? "degraded" : "healthy";
-
-    res.status(unhealthy ? 503 : 200).json({
-      status,
+    res.status(200).json({
+      status: "ok",
       version: "1.0.0",
-      uptime: Math.floor((Date.now() - this.startTime) / 1000),
-      dependencies: {
-        postgres: { status: "unknown" },
-        redis: { status: redisStatus },
-        ...(bridgeState ? { eventBridge: { status: bridgeStatus } } : {}),
-        ...providerDependencies,
-      },
+      uptime: this.uptimeSeconds(),
     });
   }
 }

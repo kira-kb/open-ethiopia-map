@@ -57,7 +57,7 @@ export function createRouter(
       name: "Open Ethiopia Map & Routing Platform",
       version: "1.0.0",
       status: "operational",
-      description: "Canonical routing, geospatial intelligence, and MapLibre tile authority for Ethiopia.",
+      description: "Canonical routing, geospatial intelligence, and map tile authority for Ethiopia.",
       portal: "GET /portal",
       documentation: "https://open-ethiopia-map.vercel.app/docs",
       endpoints: {
@@ -73,6 +73,7 @@ export function createRouter(
         styles: "GET /api/v1/map/styles/:style.json (dark, light, voyager, osm, topo)",
         tiles: "GET /api/v1/map/tiles/:style/:z/:x/:y.png",
         vectorTiles: "GET /api/v1/map/tiles/vector/:z/:x/:y.pbf",
+        sprites: "GET /api/v1/map/sprites/:name.json|png",
         routeSessions: {
           create: "POST /api/v1/map/routes/create",
           get: "GET /api/v1/map/routes/session/:id",
@@ -209,6 +210,7 @@ export function createRouter(
     router.get("/api/v1/map/tiles/:z/:x/:y", tileController.serve.bind(tileController));
     router.get("/api/v1/map/fonts/:fontstack/:range.pbf", tileController.serveGlyphs.bind(tileController));
     router.get("/api/v1/map/fonts/:fontstack/:range", tileController.serveGlyphs.bind(tileController));
+    router.get("/api/v1/map/sprites/:file", tileController.serveSprite.bind(tileController));
   }
 
   if (locationIngestController) {
