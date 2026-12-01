@@ -32,6 +32,11 @@ COPY docs/skill.md ./docs/skill.md
 # supported split-host override; it also takes precedence over web/.env.local.
 ARG NEXT_PUBLIC_MAP_API_URL=
 ENV NEXT_PUBLIC_MAP_API_URL=${NEXT_PUBLIC_MAP_API_URL}
+# Browser keys are build-time constants. A local/self-hosted build must embed a
+# key that exists in its own database; Compose supplies the local playground key
+# by default. Vercel supplies the production key through its own env var.
+ARG NEXT_PUBLIC_MAP_PUBLIC_API_KEY=
+ENV NEXT_PUBLIC_MAP_PUBLIC_API_KEY=${NEXT_PUBLIC_MAP_PUBLIC_API_KEY}
 RUN cd web && npm run build
 
 # Stage 2: Final Multi-Process Runtime Image (OSRM + Node.js + Web)

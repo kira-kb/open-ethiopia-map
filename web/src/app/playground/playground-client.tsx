@@ -43,7 +43,7 @@ import { API_BASE_URL, buildMapStyleUrl } from "@/lib/api-config";
 type OutputTab = "pretty" | "json" | "exact" | "curl" | "headers";
 type MapStyleName = "dark" | "light";
 type MapLang = "en" | "am" | "default";
-type PickTarget = "point" | "origin" | "destination" | "pickup" | null;
+type PickTarget = "point" | "origin" | "destination" | "stop" | "pickup" | null;
 
 const MAP_STYLES: Array<{ id: MapStyleName; label: string }> = [
   { id: "dark", label: "Dark" },
@@ -872,9 +872,19 @@ function RouteBuilder({
           <div className="dev-route-step">
             <span className="dev-route-number">{stopCount ? "⋯" : "+"}</span>
             <div className="dev-route-step-fields">
+              <div className="dev-inline" style={{ justifyContent: "space-between", marginBottom: "0.4rem" }}>
+                <span className="dev-label" style={{ marginBottom: 0 }}>Intermediate Stops (In Order)</span>
+                <button
+                  type="button"
+                  className={pickTarget === "stop" ? "dev-button dev-button-xs" : "dev-copy"}
+                  onClick={() => onTogglePick(pickTarget === "stop" ? null : "stop")}
+                >
+                  {pickTarget === "stop" ? "Tap map to add stops…" : "Tap map to add stop"}
+                </button>
+              </div>
               <CoordinateListEditor
                 name={stopsField.name}
-                label="Intermediate Stops (In Order)"
+                label="Stops list"
                 value={values[stopsField.name] ?? stopsField.defaultValue}
                 latKey="lat"
                 lngKey="lng"
@@ -1217,7 +1227,11 @@ export function PlaygroundClient() {
   const [showMainRoads, setShowMainRoads] = useState(false);
   const [mapFocusCenter, setMapFocusCenter] = useState<[number, number]>(EXAMPLE_POINTS.meskel);
   const [pickTarget, setPickTarget] = useState<PickTarget>(() =>
-    initialEndpoint.id === "reverse-geocode" || initialEndpoint.id === "nearby" ? "point" : null,
+    initialEndpoint.id === "reverse-geocode" || initialEndpoint.id === "nearby"
+      ? "point"
+      : initialEndpoint.id === "route"
+        ? "origin"
+        : null,
   );
 
   const endpoint = endpointById(endpointId) ?? ENDPOINTS[0];
@@ -1234,7 +1248,13 @@ export function PlaygroundClient() {
       setEndpointId(next.id);
       setResult(null);
       setError(null);
-      setPickTarget(next.id === "reverse-geocode" || next.id === "nearby" ? "point" : null);
+      setPickTarget(
+        next.id === "reverse-geocode" || next.id === "nearby"
+          ? "point"
+          : next.id === "route"
+            ? "origin"
+            : null,
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
@@ -1500,23 +1520,53 @@ export function PlaygroundClient() {
     (coords: { lat: number; lng: number }) => {
       if (!pickTarget) return;
       if (pickTarget === "origin") {
+        const nextValues = {
+          ...(valuesByEndpoint[endpoint.id] ?? endpointValues(endpoint)),
+          "origin.lat": String(coords.lat),
+          "origin.lng": String(coords.lng),
+        };
         setValuesByEndpoint((current) => ({
           ...current,
-          [endpoint.id]: {
-            ...(current[endpoint.id] ?? endpointValues(endpoint)),
-            "origin.lat": String(coords.lat),
-            "origin.lng": String(coords.lng),
-          },
+          [endpoint.id]: nextValues,
         }));
+        if (endpoint.id === "route") {
+          setPickTarget("destination");
+          return;
+        }
       } else if (pickTarget === "destination") {
+        const nextValues = {
+          ...(valuesByEndpoint[endpoint.id] ?? endpointValues(endpoint)),
+          "destination.lat": String(coords.lat),
+          "destination.lng": String(coords.lng),
+        };
         setValuesByEndpoint((current) => ({
           ...current,
-          [endpoint.id]: {
-            ...(current[endpoint.id] ?? endpointValues(endpoint)),
-            "destination.lat": String(coords.lat),
-            "destination.lng": String(coords.lng),
-          },
+          [endpoint.id]: nextValues,
         }));
+        if (endpoint.id === "route") {
+          setPickTarget("origin");
+          void executeWithValues(nextValues);
+          return;
+        }
+      } else if (pickTarget === "stop") {
+        const currentValues = valuesByEndpoint[endpoint.id] ?? endpointValues(endpoint);
+        const existingStops = parseArray(currentValues.stops ?? "[]");
+        const nextStops = [
+          ...existingStops,
+          { lat: Number(coords.lat.toFixed(6)), lng: Number(coords.lng.toFixed(6)) },
+        ];
+        const nextValues = {
+          ...currentValues,
+          stops: JSON.stringify(nextStops, null, 2),
+        };
+        setValuesByEndpoint((current) => ({
+          ...current,
+          [endpoint.id]: nextValues,
+        }));
+        if (endpoint.id === "route") {
+          void executeWithValues(nextValues);
+        }
+        return;
       } else if (pickTarget === "pickup") {
         setValuesByEndpoint((current) => ({
           ...current,
@@ -1553,6 +1603,7 @@ export function PlaygroundClient() {
     if (!pickTarget) return null;
     if (pickTarget === "origin") return "Click anywhere on the map to set Origin (A)";
     if (pickTarget === "destination") return "Click anywhere on the map to set Destination (B)";
+    if (pickTarget === "stop") return "Click anywhere on the map to add an intermediate stop (recalculates route)";
     if (pickTarget === "pickup") return "Click anywhere on the map to set Pickup Point";
     return "Click anywhere on the map to set Latitude & Longitude";
   }, [pickTarget]);
@@ -1564,7 +1615,13 @@ export function PlaygroundClient() {
     setSelectedPlaceIndex(null);
     setSelectedRouteIndex(0);
     setSelectedCandidateIndex(null);
-    setPickTarget(id === "reverse-geocode" || id === "nearby" ? "point" : null);
+    setPickTarget(
+      id === "reverse-geocode" || id === "nearby"
+        ? "point"
+        : id === "route"
+          ? "origin"
+          : null,
+    );
     setOutputTab("pretty");
     const next = new URLSearchParams(searchParams.toString());
     next.set("endpoint", id);

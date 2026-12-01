@@ -20,6 +20,9 @@ lib-cov
 
 # Coverage directory used by tools like istanbul
 coverage
+# The geodata coverage scanner is source code, not test instrumentation.
+!src/infrastructure/geodata/coverage/
+!src/infrastructure/geodata/coverage/**
 *.lcov
 
 # nyc test coverage

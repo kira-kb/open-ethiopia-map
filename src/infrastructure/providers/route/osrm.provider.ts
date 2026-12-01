@@ -14,9 +14,14 @@ const LOCAL_PROFILE_MAP: Partial<Record<RouteProfile, string>> = {
 };
 
 // The public OSRM demo exposes only its driving graph. It does not expose our
-// Ethiopian graph, Bajaj/motorcycle profiles, or verified bicycle/foot graphs.
+// Ethiopian graph or verified bicycle/foot graphs, so cycling and walking are
+// never sent there. Bajaj and motorcycle use the same motorized road network
+// the local graph serves; their profile-specific ETA adjustment happens in the
+// ETA layer, exactly as it does for local OSRM.
 const PUBLIC_PROFILE_MAP: Partial<Record<RouteProfile, string>> = {
   [RouteProfile.DRIVING]: "driving",
+  [RouteProfile.BAJAJ]: "driving",
+  [RouteProfile.MOTORCYCLE]: "driving",
 };
 
 const SUPPORTED_PROFILES = new Set<RouteProfile>([

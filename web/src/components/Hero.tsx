@@ -1,8 +1,9 @@
 import React from "react";
 import Link from "next/link";
-import { DeveloperMap, DeveloperMapPoint } from "@/components/dev/DeveloperMap";
+import { DeveloperMapPoint } from "@/components/dev/DeveloperMap";
+import { HeroMap } from "@/components/HeroMap";
 import { API_BASE } from "@/lib/developer-content";
-import { DEMO_ROUTES, buildMapStyleUrl } from "@/lib/api-config";
+import { buildMapStyleUrl } from "@/lib/api-config";
 
 const STYLE_URL = buildMapStyleUrl(API_BASE, "dark", { lang: "en", showMainRoads: false });
 
@@ -11,8 +12,6 @@ const HERO_POINTS: DeveloperMapPoint[] = [
   { id: "bole", lng: 38.7877, lat: 8.9961, label: "Bole Medhanialem", tone: "emerald" },
   { id: "airport", lng: 38.797355, lat: 8.985731, label: "Bole Airport", tone: "amber" },
 ];
-
-const HERO_ROUTE = DEMO_ROUTES[0].fallbackCoordinates;
 
 export function Hero() {
   return (
@@ -51,21 +50,13 @@ export function Hero() {
           </div>
         </div>
 
-        <div className="dev-stack">
-          <div className="dev-card" style={{ padding: "0.65rem" }}>
-            <DeveloperMap
-              styleUrl={STYLE_URL}
-              points={HERO_POINTS}
-              route={HERO_ROUTE}
-              center={[38.777, 8.99]}
-              zoom={12.5}
-              minHeight={430}
-            />
-          </div>
-          <p className="dev-muted">
-            The map uses the API style endpoint. Markers and the route line are local samples for preview only.
-          </p>
-        </div>
+        <HeroMap
+          styleUrl={STYLE_URL}
+          points={HERO_POINTS}
+          center={[38.777, 8.99]}
+          zoom={12.5}
+          minHeight={430}
+        />
       </div>
     </section>
   );

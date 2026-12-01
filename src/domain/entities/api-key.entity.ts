@@ -49,6 +49,31 @@ export const PUBLIC_KEY_PERMISSIONS: ReadonlySet<ApiKeyPermission> = new Set([
   "matrix:read",
 ]);
 
+/**
+ * Public keys issued before route/matrix scopes were added were stored with
+ * only these two defaults. Treat exactly that pair as "not customized" so the
+ * key picks up the current PUBLIC_KEY_PERMISSIONS instead of silently keeping
+ * the older, narrower set. Any other stored list is an explicit admin choice
+ * and is preserved as-is.
+ */
+const LEGACY_PUBLIC_DEFAULT_PERMISSIONS: ReadonlySet<ApiKeyPermission> = new Set([
+  "search:read",
+  "tiles:read",
+]);
+
+export function normalizeStoredPermissions(
+  role: ApiKeyRole,
+  permissions: readonly ApiKeyPermission[],
+): ApiKeyPermission[] {
+  if (role !== "public") return [...permissions];
+  const stored = new Set(permissions);
+  const isLegacyDefault =
+    stored.size === LEGACY_PUBLIC_DEFAULT_PERMISSIONS.size &&
+    [...LEGACY_PUBLIC_DEFAULT_PERMISSIONS].every((permission) => stored.has(permission));
+  if (!isLegacyDefault) return [...permissions];
+  return Array.from(PUBLIC_KEY_PERMISSIONS);
+}
+
 interface AccessRule {
   method: string;
   pattern: RegExp;

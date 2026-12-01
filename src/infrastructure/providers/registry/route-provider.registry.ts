@@ -243,7 +243,18 @@ export class RouteProviderRegistry implements IRouteProvider {
 
       let probe: ProbeResult | null = null;
       if (name === "osrm") {
-        probe = await this.probeHttp(this.osrmProbeUrl(), config.routeProvider.osrm.timeoutMs, "OSRM");
+        // A deployment that has no local OSRM but allows the public fallback is
+        // still able to serve routing. Probe the same candidate order the
+        // provider uses so readiness reflects real routing capability.
+        for (const url of this.osrmProbeUrls()) {
+          const attempt = await this.probeHttp(
+            url,
+            config.routeProvider.osrm.timeoutMs,
+            "OSRM",
+          );
+          probe = attempt;
+          if (attempt.healthy) break;
+        }
       } else if (name === "graphhopper") {
         probe = await this.probeGraphHopper();
       }
@@ -265,8 +276,13 @@ export class RouteProviderRegistry implements IRouteProvider {
     return results;
   }
 
-  private osrmProbeUrl(): string {
-    return `${config.routeProvider.osrm.baseUrl}/route/v1/driving/38.7,9.0;38.8,9.1?overview=false`;
+  private osrmProbeUrls(): string[] {
+    const path = "/route/v1/driving/38.7,9.0;38.8,9.1?overview=false";
+    const urls = [`${config.routeProvider.osrm.baseUrl}${path}`];
+    if (config.routeProvider.osrm.allowPublicFallback) {
+      urls.push(`https://router.project-osrm.org${path}`);
+    }
+    return urls;
   }
 
   private async probeGraphHopper(): Promise<ProbeResult> {

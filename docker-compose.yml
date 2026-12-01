@@ -6,6 +6,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # Local builds embed a key that exists in the local database. Override
+        # in .env with a public pk_live_ key for a different deployment.
+        NEXT_PUBLIC_MAP_PUBLIC_API_KEY: ${NEXT_PUBLIC_MAP_PUBLIC_API_KEY:-pk_live_a7f165ef3edea72e95b960b16cbe9bf494c009e75791b4b5}
     image: open-ethiopia-map:latest
     restart: unless-stopped
     ports:

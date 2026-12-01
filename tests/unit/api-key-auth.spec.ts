@@ -4,6 +4,8 @@ import {
   ApiKeyPermission,
   ApiKeyProps,
   ApiKeyRole,
+  PUBLIC_KEY_PERMISSIONS,
+  normalizeStoredPermissions,
 } from "../../src/domain/entities/api-key.entity";
 import {
   IApiKeyRepository,
@@ -176,6 +178,31 @@ async function runMiddleware(
   });
   return nextCalled;
 }
+
+describe("public key permission normalization", () => {
+  it("upgrades the legacy default pair to the current browser-safe scopes", () => {
+    expect(
+      normalizeStoredPermissions("public", ["search:read", "tiles:read"]).sort(),
+    ).toEqual(Array.from(PUBLIC_KEY_PERMISSIONS).sort());
+  });
+
+  it("preserves an explicitly customized public key permission list", () => {
+    expect(normalizeStoredPermissions("public", ["tiles:read"])).toEqual(["tiles:read"]);
+    expect(
+      normalizeStoredPermissions("public", [
+        "search:read",
+        "tiles:read",
+        "saved-places:write",
+      ]),
+    ).toEqual(["search:read", "tiles:read", "saved-places:write"]);
+  });
+
+  it("does not rewrite service key permissions", () => {
+    expect(
+      normalizeStoredPermissions("service", ["search:read", "tiles:read"]),
+    ).toEqual(["search:read", "tiles:read"]);
+  });
+});
 
 describe("API key permissions and authentication", () => {
   it("grants service keys only configured permissions, not implicit full access", () => {

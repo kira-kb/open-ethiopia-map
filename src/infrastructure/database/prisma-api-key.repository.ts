@@ -1,6 +1,13 @@
 import crypto from "crypto";
 import { PrismaClient } from "../../generated/map-client";
-import { ApiKey, ApiKeyPermission, ApiKeyRole, ApiKeyProps } from "../../domain/entities/api-key.entity";
+import {
+  ApiKey,
+  ApiKeyPermission,
+  ApiKeyRole,
+  ApiKeyProps,
+  PUBLIC_KEY_PERMISSIONS,
+  normalizeStoredPermissions,
+} from "../../domain/entities/api-key.entity";
 import {
   IApiKeyRepository,
   CreateApiKeyDto,
@@ -29,7 +36,7 @@ const DEFAULT_PERMISSIONS: Record<ApiKeyRole, ApiKeyPermission[]> = {
     "saved-places:read",
     "saved-places:write",
   ],
-  public: ["search:read", "tiles:read"],
+  public: Array.from(PUBLIC_KEY_PERMISSIONS),
 };
 
 function hashSecret(secret: string, salt: string): string {
@@ -272,7 +279,10 @@ export class PrismaApiKeyRepository implements IApiKeyRepository {
       keyPrefix: row.keyPrefix,
       keyHash: row.keyHash,
       role: row.role as ApiKeyRole,
-      permissions: row.permissions as ApiKeyPermission[],
+      permissions: normalizeStoredPermissions(
+        row.role as ApiKeyRole,
+        row.permissions as ApiKeyPermission[],
+      ),
       rateLimit: row.rateLimit,
       allowedOrigins: row.allowedOrigins,
       isActive: row.isActive,

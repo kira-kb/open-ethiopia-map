@@ -86,6 +86,19 @@ curl http://localhost:7860/api/v1/map/health
 curl http://localhost:7860/metrics
 ```
 
+The container starts its own OSRM C++ engine with the bundled Ethiopia graph
+and forces `OSRM_BASE_URL` to `http://127.0.0.1:<OSRM_INTERNAL_PORT>`, so
+`driving`, `bajaj`, and `motorcycle` routes are computed by your server. Keep
+`OSRM_ALLOW_PUBLIC_FALLBACK=false` (the default) on a VPS; only serverless
+deployments that cannot run OSRM should enable it. Confirm after boot:
+
+```bash
+curl http://localhost:7860/health/ready   # routeProviders.osrm should be healthy
+curl -X POST http://localhost:7860/api/v1/map/route \
+  -H 'Content-Type: application/json' -H 'X-API-Key: <your-key>' \
+  -d '{"origin":{"lat":9.0054,"lng":38.7636},"destination":{"lat":9.0192,"lng":38.8029},"profile":"driving"}'
+```
+
 ### Database migrations and rollback
 
 Container startup applies the checked-in Prisma migrations with `npx prisma migrate deploy` and exits before starting the API if any migration fails. `prisma db push` is no longer used for deployment or startup.

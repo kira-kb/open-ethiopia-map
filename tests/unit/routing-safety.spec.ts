@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RouteProviderRegistry } from "../../src/infrastructure/providers/registry/route-provider.registry";
+import { config } from "../../src/infrastructure/config";
 import { PlanRouteUseCase } from "../../src/application/use-cases/plan-route.use-case";
 import { GraphHopperRouteProvider } from "../../src/infrastructure/providers/route/graphhopper.provider";
 import { OsrmRouteProvider } from "../../src/infrastructure/providers/route/osrm.provider";
@@ -111,6 +112,29 @@ const normalRequest: RouteRequest = {
   profile: "driving",
 };
 
+function osrmRouteResponse() {
+  return {
+    code: "Ok",
+    routes: [
+      {
+        geometry: {
+          type: "LineString",
+          coordinates: [[38.7, 9.0], [38.8, 9.1]],
+        },
+        legs: [],
+        distance: 5200,
+        duration: 900,
+        weight: 900,
+        weight_name: "duration",
+      },
+    ],
+    waypoints: [
+      { hint: "hint", location: [38.7, 9.0], name: "", distance: 1 },
+      { hint: "hint", location: [38.8, 9.1], name: "", distance: 1 },
+    ],
+  };
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -195,6 +219,63 @@ describe("Phase 2 routing safety", () => {
       code: "PROFILE_NOT_SUPPORTED",
       status: 400,
     });
+  });
+
+  it("falls back to public OSRM for bajaj and motorcycle when the local instance fails", async () => {
+    const originalFallback = config.routeProvider.osrm.allowPublicFallback;
+    config.routeProvider.osrm.allowPublicFallback = true;
+
+    const osrmResponse = osrmRouteResponse();
+
+    try {
+      for (const profile of ["bajaj", "motorcycle"]) {
+        const urls: string[] = [];
+        vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+          urls.push(String(input));
+          if (urls.length === 1) {
+            throw new Error("connect ECONNREFUSED (local OSRM down)");
+          }
+          return { ok: true, status: 200, json: async () => osrmResponse };
+        }));
+
+        const osrm = new OsrmRouteProvider();
+        const result = await osrm.route({ ...normalRequest, profile });
+
+        expect(result.provider).toBe("osrm");
+        expect(result.routes).toHaveLength(1);
+        expect(urls).toHaveLength(2);
+        expect(urls[0]).toContain("/route/v1/driving/38.7,9;38.8,9.1");
+        expect(urls[1]).toContain("router.project-osrm.org/route/v1/driving/38.7,9;38.8,9.1");
+      }
+    } finally {
+      config.routeProvider.osrm.allowPublicFallback = originalFallback;
+    }
+  });
+
+  it("keeps bajaj and motorcycle on local OSRM when public fallback is disabled (VPS path)", async () => {
+    const originalFallback = config.routeProvider.osrm.allowPublicFallback;
+    config.routeProvider.osrm.allowPublicFallback = false;
+
+    try {
+      for (const profile of ["bajaj", "motorcycle"]) {
+        const urls: string[] = [];
+        vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+          urls.push(String(input));
+          return { ok: true, status: 200, json: async () => osrmRouteResponse() };
+        }));
+
+        const osrm = new OsrmRouteProvider();
+        const result = await osrm.route({ ...normalRequest, profile });
+
+        expect(result.provider).toBe("osrm");
+        expect(result.routes).toHaveLength(1);
+        expect(urls).toHaveLength(1);
+        expect(urls[0]).toContain(config.routeProvider.osrm.baseUrl);
+        expect(urls[0]).not.toContain("project-osrm.org");
+      }
+    } finally {
+      config.routeProvider.osrm.allowPublicFallback = originalFallback;
+    }
   });
 
   it("routes cycling and walking through a profile-capable provider", async () => {
@@ -337,6 +418,27 @@ describe("Phase 2 routing safety", () => {
     expect(osrm?.healthy).toBe(true);
     expect(typeof osrm?.latencyMs).toBe("number");
     expect(osrm?.lastCheckedAt).toBeInstanceOf(Date);
+  });
+
+  it("counts the public OSRM fallback as healthy when local OSRM is unreachable", async () => {
+    const originalFallback = config.routeProvider.osrm.allowPublicFallback;
+    config.routeProvider.osrm.allowPublicFallback = true;
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("connect ECONNREFUSED 127.0.0.1:5000");
+      return { ok: true, status: 200 };
+    }));
+
+    try {
+      const registry = makeRegistry([stubProvider("osrm")]);
+      const details = await registry.checkHealthDetails();
+
+      expect(calls).toBe(2);
+      expect(details.get("osrm")?.healthy).toBe(true);
+    } finally {
+      config.routeProvider.osrm.allowPublicFallback = originalFallback;
+    }
   });
 
   it("does not let readiness probes trip the routing circuit breaker", async () => {
