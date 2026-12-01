@@ -6,6 +6,7 @@ import { Hero } from "@/components/Hero";
 import { FeatureGrid } from "@/components/FeatureGrid";
 import { LivePlaceExplorer } from "@/components/LivePlaceExplorer";
 import { CodeWorkbench } from "@/components/CodeWorkbench";
+import { AgentSkillPanel } from "@/components/dev/AgentSkillPanel";
 import { Footer } from "@/components/Footer";
 import { ENDPOINTS } from "@/lib/developer-content";
 import { PAGE_SEO, pageMetadata } from "@/lib/seo";
@@ -101,6 +102,7 @@ export default function Home() {
         <FeatureGrid />
         <LivePlaceExplorer />
         <CodeWorkbench />
+        <AgentSkillPanel />
 
         <section className="dev-section" id="trust">
           <div className="dev-section-head">
