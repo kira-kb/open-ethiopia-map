@@ -17,5 +17,9 @@ export interface SearchSourceQuery {
 
 export interface ISearchSource {
   readonly priority: number;
+  /** External/optional source invoked only when local sources are thin. */
+  readonly fallback?: boolean;
+  /** Per-source budget override; defaults to AUTOCOMPLETE_SOURCE_TIMEOUT_MS. */
+  readonly timeoutMs?: number;
   search(query: SearchSourceQuery): Promise<SearchResult[]>;
 }

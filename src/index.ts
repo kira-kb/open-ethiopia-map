@@ -142,7 +142,7 @@ export async function createApp(): Promise<express.Express> {
     new RecommendationSource(recommendationCache, logger),
     new ProviderSource(geocodeRegistry, logger),
   ];
-  const pipeline = new SearchPipeline(searchSources, cache, logger);
+  const pipeline = new SearchPipeline(searchSources, cache, logger, metrics);
 
   // ── Application ──────────────────────────────────────────────
   const cacheNamespace = routeCacheNamespace();
@@ -250,6 +250,39 @@ export async function createApp(): Promise<express.Express> {
 
   // ── API Key & Developer Portal Auth ──────────────────────────
   const apiKeyRepository = new PrismaApiKeyRepository(logger, prisma);
+  if (config.auth.bootstrapApiKey) {
+    const bootstrapped = await apiKeyRepository.ensureSecret(config.auth.bootstrapApiKey, {
+      name: config.auth.bootstrapApiKeyName,
+      tenantId: config.auth.bootstrapTenantId,
+      role: "service",
+    });
+    logger.info("Service API key is provisioned", {
+      keyPrefix: bootstrapped.keyPrefix,
+      tenantId: bootstrapped.tenantId,
+    });
+  }
+  if (config.auth.bootstrapPublicKey) {
+    const bootstrappedPublic = await apiKeyRepository.ensureSecret(config.auth.bootstrapPublicKey, {
+      name: config.auth.bootstrapPublicKeyName,
+      tenantId: config.auth.bootstrapTenantId,
+      role: "public",
+    });
+    logger.info("Public API key is provisioned", {
+      keyPrefix: bootstrappedPublic.keyPrefix,
+      tenantId: bootstrappedPublic.tenantId,
+    });
+  }
+  if (config.auth.bootstrapAppKey) {
+    const bootstrappedApp = await apiKeyRepository.ensureSecret(config.auth.bootstrapAppKey, {
+      name: config.auth.bootstrapAppKeyName,
+      tenantId: config.auth.bootstrapTenantId,
+      role: "app",
+    });
+    logger.info("App API key is provisioned", {
+      keyPrefix: bootstrappedApp.keyPrefix,
+      tenantId: bootstrappedApp.tenantId,
+    });
+  }
   const adminAuthService = new AdminAuthService();
   const adminPortalController = new AdminPortalController(apiKeyRepository, adminAuthService, logger);
   const apiKeyAuthMiddleware = createApiKeyAuthMiddleware(apiKeyRepository, logger);
@@ -257,6 +290,9 @@ export async function createApp(): Promise<express.Express> {
   const poiAdminGuard = createAdminGuard();
 
   const app = express();
+  if (config.server.trustProxyHops > 0) {
+    app.set("trust proxy", config.server.trustProxyHops);
+  }
   app.use(helmet(helmetOptions()));
 
   app.use(
@@ -281,8 +317,18 @@ export async function createApp(): Promise<express.Express> {
   const requestRateLimiter = createRateLimiter(cache, {
     windowMs: 60000,
     max: (req) => Math.min(req.apiKey?.rateLimit ?? 60, classLimits[routeClassOf(req)] ?? 600),
-    keyFn: (req) =>
-      `${routeClassOf(req)}:tenant:${req.tenantId || "anonymous"}:key:${req.apiKey?.id || "none"}`,
+    keyFn: (req) => {
+      const cls = routeClassOf(req);
+      const tenant = req.tenantId || "anonymous";
+      const role = req.apiKey?.role;
+      if (role === "public" || role === "app") {
+        // Client keys are shipped in every installed app. Bucket by end user
+        // (or client IP) so one busy app cannot exhaust the limit for everyone.
+        const subject = req.userId ? `user:${req.userId}` : `ip:${req.ip || "unknown"}`;
+        return `${cls}:tenant:${tenant}:${subject}`;
+      }
+      return `${cls}:tenant:${tenant}:key:${req.apiKey?.id || "none"}`;
+    },
     message: "API key or route-class rate limit exceeded",
     logger,
     metrics,

@@ -48,6 +48,13 @@ function envList(key: string): string[] {
 export interface AuthConfig {
   requireApiKey: boolean;
   devBypass: boolean;
+  bootstrapApiKey: string;
+  bootstrapApiKeyName: string;
+  bootstrapPublicKey: string;
+  bootstrapPublicKeyName: string;
+  bootstrapAppKey: string;
+  bootstrapAppKeyName: string;
+  bootstrapTenantId: string;
   adminTenantId: string;
   adminEmail: string;
   adminPasswordHash: string;
@@ -99,6 +106,10 @@ export const config = {
   server: {
     port: envInt("PORT", 8084),
     nodeEnv: env("NODE_ENV", "development"),
+    // Number of reverse-proxy hops to trust for req.ip / X-Forwarded-For.
+    // Set to 1 when the service runs behind the PackMan nginx gateway so
+    // per-client rate limiting sees the real client address.
+    trustProxyHops: envClampedInt("MAP_TRUST_PROXY_HOPS", 0, 0, 10),
   },
 
   database: {
@@ -141,6 +152,15 @@ export const config = {
   auth: {
     requireApiKey: envBool("MAP_REQUIRE_API_KEY", true),
     devBypass: envBool("MAP_DEV_AUTH_BYPASS", false),
+    // A service key supplied by the deployment (for example PackMan) is
+    // upserted at startup so callers do not need a separate provisioning step.
+    bootstrapApiKey: env("MAP_BOOTSTRAP_API_KEY", ""),
+    bootstrapApiKeyName: env("MAP_BOOTSTRAP_API_KEY_NAME", "PackMan internal service"),
+    bootstrapPublicKey: env("MAP_BOOTSTRAP_PUBLIC_KEY", ""),
+    bootstrapPublicKeyName: env("MAP_BOOTSTRAP_PUBLIC_KEY_NAME", "PackMan browser/mobile"),
+    bootstrapAppKey: env("MAP_BOOTSTRAP_APP_KEY", ""),
+    bootstrapAppKeyName: env("MAP_BOOTSTRAP_APP_KEY_NAME", "PackMan mobile app"),
+    bootstrapTenantId: env("MAP_BOOTSTRAP_API_KEY_TENANT_ID", "packman"),
     adminTenantId: env("MAP_ADMIN_TENANT_ID", "admin"),
     adminEmail: env("MAP_ADMIN_EMAIL", ""),
     adminPasswordHash: env("MAP_ADMIN_PASSWORD_HASH", ""),
@@ -311,6 +331,10 @@ export const config = {
     ttl: {
       route: envInt("MAP_CACHE_TTL_ROUTE", 3600),
       autocomplete: envInt("MAP_CACHE_TTL_AUTOCOMPLETE", 1800),
+      // Partial/degraded autocomplete results are cached only long enough to
+      // absorb a traffic burst; they must not pin a bad answer for 30 minutes.
+      autocompleteDegraded: envInt("MAP_CACHE_TTL_AUTOCOMPLETE_DEGRADED", 30),
+      autocompleteEmpty: envInt("MAP_CACHE_TTL_AUTOCOMPLETE_EMPTY", 60),
       reverse: envInt("MAP_CACHE_TTL_REVERSE", 86400),
       nearby: envInt("MAP_CACHE_TTL_NEARBY", 900),
       recommendation: envInt("MAP_CACHE_TTL_RECOMMENDATION", 604800),
@@ -323,6 +347,17 @@ export const config = {
     defaultLimit: envInt("AUTOCOMPLETE_DEFAULT_LIMIT", 8),
     maxLimit: envInt("AUTOCOMPLETE_MAX_LIMIT", 25),
     confidenceThreshold: envFloat("AUTOCOMPLETE_CONFIDENCE_THRESHOLD", 0.85),
+    // Sources run in parallel. Each one may consume at most this long, and the
+    // whole request (local + provider fallback) is capped by totalBudgetMs so a
+    // single slow upstream cannot hold the keystroke.
+    sourceTimeoutMs: envClampedInt("AUTOCOMPLETE_SOURCE_TIMEOUT_MS", 500, 50, 5000),
+    totalBudgetMs: envClampedInt("AUTOCOMPLETE_TOTAL_BUDGET_MS", 900, 100, 10000),
+    // Skip the external geocoder once local sources already produced this many
+    // results; it is a fallback, not a tax on every cold query.
+    fallbackMinLocalResults: envInt("AUTOCOMPLETE_FALLBACK_MIN_LOCAL_RESULTS", 4),
+    // Client-side cap on the gazetteer SQL query. The HTTP layer still races
+    // the source timeout above; this protects the shared pg pool.
+    queryTimeoutMs: envClampedInt("AUTOCOMPLETE_QUERY_TIMEOUT_MS", 1500, 100, 10000),
     reverseRadius: envInt("REVERSE_GEOCODE_DEFAULT_RADIUS", 50),
     maxNearbyRadius: envClampedInt("MAP_NEARBY_MAX_RADIUS", 5000, 50, 25000),
     maxReverseRadius: envClampedInt("MAP_REVERSE_MAX_RADIUS", 500, 50, 5000),
@@ -377,6 +412,19 @@ export function validateProductionConfig(): void {
   assertNotCompromised("ADMIN_JWT_SECRET", auth.adminJwtSecret);
   assertNotCompromised("MAP_ADMIN_PASSWORD_HASH", auth.adminPasswordHash);
   assertNotCompromised("MAP_ADMIN_PASSWORD_SALT", auth.adminPasswordSalt);
+  assertNotCompromised("MAP_BOOTSTRAP_API_KEY", auth.bootstrapApiKey);
+  assertNotCompromised("MAP_BOOTSTRAP_PUBLIC_KEY", auth.bootstrapPublicKey);
+  assertNotCompromised("MAP_BOOTSTRAP_APP_KEY", auth.bootstrapAppKey);
+
+  if (auth.bootstrapApiKey && auth.bootstrapApiKey.length < 16) {
+    throw new Error("MAP_BOOTSTRAP_API_KEY must be at least 16 characters.");
+  }
+  if (auth.bootstrapPublicKey && !auth.bootstrapPublicKey.startsWith("pk_")) {
+    throw new Error("MAP_BOOTSTRAP_PUBLIC_KEY must start with pk_ so it is safe to ship to clients.");
+  }
+  if (auth.bootstrapAppKey && !auth.bootstrapAppKey.startsWith("pk_")) {
+    throw new Error("MAP_BOOTSTRAP_APP_KEY must start with pk_ so it is safe to ship inside the app.");
+  }
 
   if (isProduction) {
     if (!auth.adminEmail) throw new Error("MAP_ADMIN_EMAIL is required.");

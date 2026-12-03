@@ -6,6 +6,7 @@ import type {
   SearchSourceQuery,
 } from "../../domain/interfaces";
 import { normalizeCoordinateBoundingBox } from "../../domain/value-objects";
+import { config } from "../config";
 import { getSharedPgPool } from "./prisma.factory";
 
 interface GazetteerLocationRow {
@@ -29,6 +30,11 @@ interface GazetteerLocationRow {
 
 const MAX_QUERY_LENGTH = 80;
 const MAX_ALIASES_PER_RESULT = 8;
+/**
+ * Bound each branch of the name/alias candidate search so a two-character
+ * query cannot hand an unbounded id set to the outer relevance query.
+ */
+const MAX_CANDIDATE_IDS = 1000;
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -67,13 +73,47 @@ export class PgGazetteerLocationReader implements IGazetteerLocationReader {
     const prefixParam = parameter(`${term}%`);
     const containsParam = parameter(`%${term}%`);
 
+    // Resolve candidate ids from the trigram-indexed name columns and the
+    // trigram-indexed alias table before joining back to Location. The old
+    // `matched.alias IS NOT NULL` predicate forced a per-row lateral scan over
+    // the whole Location table, so no index could be used.
     let where = `
-      AND (
-        lower(l."name") LIKE ${prefixParam} ESCAPE '\\'
-        OR lower(l."normalizedName") LIKE ${prefixParam} ESCAPE '\\'
-        OR lower(l."name") LIKE ${containsParam} ESCAPE '\\'
-        OR lower(l."normalizedName") LIKE ${containsParam} ESCAPE '\\'
-        OR matched.alias IS NOT NULL
+      AND l."id" IN (
+        (
+          SELECT candidate."id"
+          FROM "Location" candidate
+          WHERE (
+            lower(candidate."name") LIKE ${prefixParam} ESCAPE '\\'
+            OR lower(candidate."normalizedName") LIKE ${prefixParam} ESCAPE '\\'
+            OR lower(candidate."name") LIKE ${containsParam} ESCAPE '\\'
+            OR lower(candidate."normalizedName") LIKE ${containsParam} ESCAPE '\\'
+          )
+          -- Keep the best candidates when a broad query matches more than
+          -- the id cap: exact first, then prefix, then the shortest name.
+          ORDER BY
+            (lower(candidate."name") = ${termParam}) DESC,
+            (lower(candidate."name") LIKE ${prefixParam} ESCAPE '\\') DESC,
+            length(candidate."name") ASC,
+            candidate."name" ASC
+          LIMIT ${MAX_CANDIDATE_IDS}
+        )
+        UNION
+        (
+          SELECT alias_candidate."locationId" AS "id"
+          FROM "LocationAlias" alias_candidate
+          WHERE (
+            lower(alias_candidate."alias") LIKE ${prefixParam} ESCAPE '\\'
+            OR lower(alias_candidate."normalizedAlias") LIKE ${prefixParam} ESCAPE '\\'
+            OR lower(alias_candidate."alias") LIKE ${containsParam} ESCAPE '\\'
+            OR lower(alias_candidate."normalizedAlias") LIKE ${containsParam} ESCAPE '\\'
+          )
+          ORDER BY
+            (lower(alias_candidate."alias") = ${termParam}) DESC,
+            (lower(alias_candidate."alias") LIKE ${prefixParam} ESCAPE '\\') DESC,
+            length(alias_candidate."alias") ASC,
+            alias_candidate."alias" ASC
+          LIMIT ${MAX_CANDIDATE_IDS}
+        )
       )`;
 
     const city = text(query.city);
@@ -171,7 +211,13 @@ export class PgGazetteerLocationReader implements IGazetteerLocationReader {
       LIMIT ${limitParam}
     `;
 
-    const result = await this.pool.query<GazetteerLocationRow>(sql, parameters);
+    // `pg` accepts a per-query timeout even though the published type omits
+    // it; this protects the shared pool from a pathological autocomplete scan.
+    const result = await this.pool.query<GazetteerLocationRow>({
+      text: sql,
+      values: parameters,
+      query_timeout: config.search.queryTimeoutMs,
+    } as never);
     return result.rows
       .map((row): GazetteerLocationRecord | null => {
         const latitude = finiteNumber(row.latitude);

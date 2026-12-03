@@ -5,6 +5,7 @@ import {
   ApiKeyPermission,
   ApiKeyRole,
   ApiKeyProps,
+  APP_KEY_PERMISSIONS,
   PUBLIC_KEY_PERMISSIONS,
   normalizeStoredPermissions,
 } from "../../domain/entities/api-key.entity";
@@ -15,6 +16,7 @@ import {
   CreateApiKeyResult,
   RotateApiKeyResult,
   RecordUsageContext,
+  EnsureApiKeyOptions,
 } from "../../domain/interfaces/api-key-repository.interface";
 import { Logger } from "../../domain/interfaces";
 import { config } from "../config";
@@ -37,6 +39,7 @@ const DEFAULT_PERMISSIONS: Record<ApiKeyRole, ApiKeyPermission[]> = {
     "saved-places:write",
   ],
   public: Array.from(PUBLIC_KEY_PERMISSIONS),
+  app: Array.from(APP_KEY_PERMISSIONS),
 };
 
 function hashSecret(secret: string, salt: string): string {
@@ -44,12 +47,44 @@ function hashSecret(secret: string, salt: string): string {
 }
 
 function makeSecret(role: ApiKeyRole): string {
-  const prefix = role === "public" ? "pk_live_" : "sk_live_";
+  const prefix =
+    role === "public" ? "pk_live_" : role === "app" ? "pk_app_" : "sk_live_";
   return `${prefix}${crypto.randomBytes(24).toString("hex")}`;
 }
 
 function secretPrefix(secret: string): string {
   return secret.slice(0, 16);
+}
+
+function matchesSecret(storedHash: string, secret: string): boolean {
+  const [salt, expectedHash] = storedHash.split(":");
+  if (!salt || !expectedHash) return false;
+  const actualHash = hashSecret(secret, salt);
+  const a = Buffer.from(actualHash);
+  const b = Buffer.from(expectedHash);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function buildKeyHash(secret: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  return `${salt}:${hashSecret(secret, salt)}`;
+}
+
+/**
+ * Requests per minute ceilings for bootstrapped keys. The public key is shared
+ * by every browser/mobile client, so it needs a much higher ceiling than the
+ * single internal service caller.
+ */
+function defaultRateLimit(role: ApiKeyRole): number {
+  switch (role) {
+    case "public":
+    case "app":
+      return 6000;
+    case "admin":
+      return 600;
+    default:
+      return 2400;
+  }
 }
 
 function toIso(value: Date | null | undefined): string | null {
@@ -67,14 +102,7 @@ export class PrismaApiKeyRepository implements IApiKeyRepository {
     const keyPrefix = secretPrefix(secret);
     const row = await this.prisma.apiKey.findUnique({ where: { keyPrefix } });
     if (!row) return null;
-
-    const [salt, expectedHash] = row.keyHash.split(":");
-    if (!salt || !expectedHash) return null;
-    const actualHash = hashSecret(secret, salt);
-    const a = Buffer.from(actualHash);
-    const b = Buffer.from(expectedHash);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-
+    if (!matchesSecret(row.keyHash, secret)) return null;
     return this.toEntity(row);
   }
 
@@ -96,10 +124,77 @@ export class PrismaApiKeyRepository implements IApiKeyRepository {
     return rows.map((row) => this.toEntity(row));
   }
 
+  async ensureSecret(secret: string, options: EnsureApiKeyOptions = {}): Promise<ApiKey> {
+    const normalized = secret.trim();
+    if (normalized.length < 16) {
+      throw new Error("Bootstrap API key must be at least 16 characters.");
+    }
+
+    const keyPrefix = secretPrefix(normalized);
+    const role = options.role ?? "service";
+    const tenantId = options.tenantId ?? config.auth.bootstrapTenantId;
+    const name = options.name ?? config.auth.bootstrapApiKeyName;
+    // Look for an exact match first, then for the previously provisioned row of
+    // this deployment. The second lookup is what makes a rotated env value
+    // replace the old secret instead of leaving it active alongside a new one.
+    const existing =
+      (await this.prisma.apiKey.findUnique({ where: { keyPrefix } }))
+      ?? (await this.prisma.apiKey.findFirst({ where: { tenantId, name, role } }));
+
+    if (existing && matchesSecret(existing.keyHash, normalized)) {
+      if (!existing.isActive || existing.revokedAt) {
+        const reactivated = await this.prisma.apiKey.update({
+          where: { id: existing.id },
+          data: { isActive: true, revokedAt: null },
+        });
+        return this.toEntity(reactivated);
+      }
+      return this.toEntity(existing);
+    }
+
+    const keyHash = buildKeyHash(normalized);
+    const row = existing
+      ? await this.prisma.apiKey.update({
+          where: { id: existing.id },
+          data: {
+            tenantId,
+            name,
+            keyPrefix,
+            keyHash,
+            role,
+            permissions: DEFAULT_PERMISSIONS[role],
+            rateLimit: options.rateLimit ?? defaultRateLimit(role),
+            isActive: true,
+            revokedAt: null,
+          },
+        })
+      : await this.prisma.apiKey.create({
+          data: {
+            tenantId,
+            name,
+            keyPrefix,
+            keyHash,
+            role,
+            permissions: DEFAULT_PERMISSIONS[role],
+            rateLimit: options.rateLimit ?? defaultRateLimit(role),
+            allowedOrigins: ["*"],
+          },
+        });
+
+    await this.audit({
+      tenantId,
+      apiKeyId: row.id,
+      action: existing ? "bootstrap-rotate" : "bootstrap-create",
+      actor: config.auth.adminTenantId,
+      details: { name: row.name, role: row.role },
+    });
+
+    return this.toEntity(row);
+  }
+
   async create(dto: CreateApiKeyDto): Promise<CreateApiKeyResult> {
     const secret = makeSecret(dto.role);
-    const salt = crypto.randomBytes(16).toString("hex");
-    const keyHash = `${salt}:${hashSecret(secret, salt)}`;
+    const keyHash = buildKeyHash(secret);
     const keyPrefix = secretPrefix(secret);
 
     const row = await this.prisma.apiKey.create({
@@ -110,7 +205,7 @@ export class PrismaApiKeyRepository implements IApiKeyRepository {
         keyHash,
         role: dto.role,
         permissions: dto.permissions || DEFAULT_PERMISSIONS[dto.role],
-        rateLimit: dto.rateLimit ?? (dto.role === "public" ? 1200 : 600),
+        rateLimit: dto.rateLimit ?? defaultRateLimit(dto.role),
         allowedOrigins: dto.allowedOrigins && dto.allowedOrigins.length > 0 ? dto.allowedOrigins : ["*"],
         expiresAt: dto.expiresAt || null,
       },

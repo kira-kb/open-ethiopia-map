@@ -1,0 +1,54 @@
+# ==============================================================================
+# Map Service — Node.js only image for merged deployments
+#
+# Use this image when OSRM is a separate container (e.g. the PackMan compose
+# stack). The all-in-one Dockerfile still exists for standalone/Hugging Face
+# deployments where OSRM and the static web app ship in the same image.
+#
+# Startup applies checked-in Prisma migrations and then execs the API.
+# ==============================================================================
+
+FROM node:20-bookworm-slim AS builder
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY package*.json tsconfig.json prisma.config.ts ./
+COPY prisma ./prisma/
+RUN npm ci
+
+COPY src ./src/
+RUN npx prisma generate \
+    && npm run build
+
+FROM node:20-bookworm-slim AS runtime
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl curl \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV NODE_ENV=production
+ENV PORT=8084
+ENV NODE_OPTIONS=--max-old-space-size=384
+
+COPY --from=builder /app/package*.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/prisma ./prisma
+COPY --from=builder /app/prisma.config.ts ./
+COPY scripts/migrate.sh ./scripts/migrate.sh
+RUN chmod +x ./scripts/migrate.sh
+
+EXPOSE 8084
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8084)+'/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+STOPSIGNAL SIGTERM
+
+CMD ["sh", "-c", "./scripts/migrate.sh && exec node dist/index.js"]

@@ -76,6 +76,10 @@ class FakeKeyRepository implements IApiKeyRepository {
     return [...this.keys.values()];
   }
 
+  async ensureSecret(_secret: string): Promise<ApiKey> {
+    throw new Error("not used");
+  }
+
   async create(_dto: CreateApiKeyDto): Promise<CreateApiKeyResult> {
     throw new Error("not used");
   }

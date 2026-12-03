@@ -36,11 +36,24 @@ export interface RecordUsageContext {
   statusCode?: number;
 }
 
+export interface EnsureApiKeyOptions {
+  name?: string;
+  tenantId?: string;
+  role?: ApiKeyRole;
+  rateLimit?: number;
+}
+
 export interface IApiKeyRepository {
   findBySecret(secret: string): Promise<ApiKey | null>;
   findByPrefix(keyPrefix: string): Promise<ApiKey | null>;
   findById(id: string): Promise<ApiKey | null>;
   listAll(tenantId?: string): Promise<ApiKey[]>;
+  /**
+   * Idempotently provision a known plaintext key. Used at startup for a
+   * deployment-supplied service key; rotating the env value updates the row in
+   * place instead of creating a duplicate.
+   */
+  ensureSecret(secret: string, options?: EnsureApiKeyOptions): Promise<ApiKey>;
   create(dto: CreateApiKeyDto): Promise<CreateApiKeyResult>;
   update(id: string, dto: UpdateApiKeyDto, actor?: string): Promise<ApiKey | null>;
   revoke(id: string, actor?: string): Promise<boolean>;

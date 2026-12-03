@@ -1,4 +1,4 @@
-export type ApiKeyRole = "service" | "public" | "admin";
+export type ApiKeyRole = "service" | "public" | "app" | "admin";
 
 export type ApiKeyPermission =
   | "*"
@@ -47,6 +47,26 @@ export const PUBLIC_KEY_PERMISSIONS: ReadonlySet<ApiKeyPermission> = new Set([
   "route:read",
   "route:write",
   "matrix:read",
+]);
+
+/**
+ * First-party mobile/app keys. These ship inside the customer and driver apps,
+ * so they are treated like public keys for secret handling, but they need the
+ * user-scoped endpoints those apps call (route sessions, saved places,
+ * enrichment, telemetry). They may assert an end-user id via X-User-Id.
+ */
+export const APP_KEY_PERMISSIONS: ReadonlySet<ApiKeyPermission> = new Set([
+  "search:read",
+  "tiles:read",
+  "route:read",
+  "route:write",
+  "matrix:read",
+  "session:read",
+  "session:write",
+  "saved-places:read",
+  "saved-places:write",
+  "telemetry:write",
+  "map:match",
 ]);
 
 /**
@@ -168,6 +188,10 @@ export class ApiKey {
     return this.role === "public";
   }
 
+  public isAppKey(): boolean {
+    return this.role === "app";
+  }
+
   public isExpired(now: Date = new Date()): boolean {
     return this.expiresAt !== null && this.expiresAt.getTime() <= now.getTime();
   }
@@ -192,6 +216,7 @@ export class ApiKey {
     if (!rule) return false;
     if (this.role === "admin") return true;
     if (this.role === "public" && !PUBLIC_KEY_PERMISSIONS.has(rule.permission)) return false;
+    if (this.role === "app" && !APP_KEY_PERMISSIONS.has(rule.permission)) return false;
     return this.hasPermission(rule.permission);
   }
 

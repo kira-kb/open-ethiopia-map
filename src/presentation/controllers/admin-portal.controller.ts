@@ -1,10 +1,10 @@
 import { Request, Response } from "express";
 import { IApiKeyRepository } from "../../domain/interfaces/api-key-repository.interface";
-import { ApiKeyPermission, ApiKeyRole, PUBLIC_KEY_PERMISSIONS } from "../../domain/entities/api-key.entity";
+import { ApiKeyPermission, ApiKeyRole, APP_KEY_PERMISSIONS, PUBLIC_KEY_PERMISSIONS } from "../../domain/entities/api-key.entity";
 import { AdminAuthService } from "../../application/services/admin-auth.service";
 import { Logger } from "../../domain/interfaces";
 
-const VALID_ROLES: ApiKeyRole[] = ["service", "public", "admin"];
+const VALID_ROLES: ApiKeyRole[] = ["service", "public", "app", "admin"];
 const VALID_PERMISSIONS: ApiKeyPermission[] = [
   "*",
   "search:read",
@@ -100,6 +100,10 @@ export class AdminPortalController {
         res.status(400).json({ error: "Public API keys may only have browser-safe permissions" });
         return;
       }
+      if (role === "app" && permissions?.some((p) => !APP_KEY_PERMISSIONS.has(p))) {
+        res.status(400).json({ error: "App API keys may only have first-party mobile permissions" });
+        return;
+      }
 
       let expiresAt: Date | null = null;
       if (body.expiresAt) {
@@ -158,6 +162,10 @@ export class AdminPortalController {
         }
         if (existing.role === "public" && permissions.some((p) => !PUBLIC_KEY_PERMISSIONS.has(p))) {
           res.status(400).json({ error: "Public API keys may only have browser-safe permissions" });
+          return;
+        }
+        if (existing.role === "app" && permissions.some((p) => !APP_KEY_PERMISSIONS.has(p))) {
+          res.status(400).json({ error: "App API keys may only have first-party mobile permissions" });
           return;
         }
       }
@@ -735,7 +743,8 @@ map.addSource('ethiopia-streets', {<br>
           <label class="form-label">Key Role / Security Scope</label>
           <select id="key-role" class="form-select">
             <option value="service">Service (Backend: Full Route Calculation & Telemetry)</option>
-            <option value="public">Public (Mobile/Web: Vector Tiles & Autocomplete Only)</option>
+            <option value="app">App (First-party Mobile: Routes, Sessions & Saved Places)</option>
+            <option value="public">Public (Browser: Vector Tiles & Autocomplete Only)</option>
           </select>
         </div>
         <div class="form-group">
@@ -895,6 +904,8 @@ map.addSource('ethiopia-streets', {<br>
           ? '<span class="badge badge-service">Admin</span>'
           : k.role === 'service'
           ? '<span class="badge badge-service">Service</span>'
+          : k.role === 'app'
+          ? '<span class="badge badge-public">App</span>'
           : '<span class="badge badge-public">Public</span>';
         
         const expired = k.expiresAt && new Date(k.expiresAt).getTime() <= Date.now();

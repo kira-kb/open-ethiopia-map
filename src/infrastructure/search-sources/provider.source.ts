@@ -7,6 +7,8 @@ import { selectSourceMatchedName } from "../../domain/services/search/source-mat
 
 export class ProviderSource implements ISearchSource {
   readonly priority = 25;
+  /** External geocoder: only called when local sources cannot fill the page. */
+  readonly fallback = true;
 
   constructor(
     private readonly geocodeProvider: IGeocodeProvider,

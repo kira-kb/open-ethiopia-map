@@ -234,10 +234,11 @@ export function createApiKeyAuthMiddleware(
 
     const tenantId = apiKey.tenantId || "default";
     const rawUserId = req.headers["x-user-id"];
-    // Public/browser keys are origin-scoped and anonymous. Only trusted service
-    // keys may assert an end-user identity; otherwise any browser caller could
-    // impersonate another user's saved places.
-    const userId = apiKey.isServiceKey() &&
+    // Public/browser keys are origin-scoped and anonymous. Trusted service keys
+    // and first-party app keys may assert an end-user identity; otherwise any
+    // browser caller could impersonate another user's saved places.
+    const mayAssertUser = apiKey.isServiceKey() || apiKey.isAppKey();
+    const userId = mayAssertUser &&
       typeof rawUserId === "string" && rawUserId.trim().length > 0 && rawUserId.trim().length <= 128
         ? rawUserId.trim()
         : undefined;

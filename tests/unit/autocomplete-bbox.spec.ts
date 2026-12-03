@@ -148,14 +148,14 @@ describe("autocomplete bounding box", () => {
 
     await pipeline.executeCached({ query: "dawitt", limit: 5, bbox: gondarBbox });
 
-    expect(keys[0]).toContain("autocomplete:v2:dawitt:");
+    expect(keys[0]).toContain("autocomplete:v3:dawitt:");
   });
 
   it("pushes the bbox into canonical gazetteer SQL before the result limit", async () => {
     const calls: Array<{ sql: string; params: unknown[] }> = [];
     const pool = {
-      async query(sql: string, params: unknown[]) {
-        calls.push({ sql, params });
+      async query(config: { text: string; values: unknown[] }) {
+        calls.push({ sql: config.text, params: config.values });
         return { rows: [] };
       },
     } as never;
@@ -175,8 +175,8 @@ describe("autocomplete bounding box", () => {
   it("selects source-provided aliases so English queries can label Amharic names", async () => {
     const calls: Array<{ sql: string; params: unknown[] }> = [];
     const pool = {
-      async query(sql: string, params: unknown[]) {
-        calls.push({ sql, params });
+      async query(config: { text: string; values: unknown[] }) {
+        calls.push({ sql: config.text, params: config.values });
         return {
           rows: [
             {
